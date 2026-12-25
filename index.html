@@ -31,6 +31,11 @@
       --radius: 10px;
       --radius-sm: 6px;
       --shadow: 0 1px 2px rgba(15, 23, 42, 0.05), 0 1px 3px rgba(15, 23, 42, 0.03);
+      --ms-label-col-width: 204px;
+    }
+
+    html {
+      font-size: 18px;
     }
 
     * {
@@ -181,7 +186,7 @@
       align-items: center;
       justify-content: center;
       gap: 6px;
-      min-height: 36px;
+      min-height: 38px;
       padding: 0 13px;
       border-radius: var(--radius-sm);
       font-size: 0.82rem;
@@ -340,7 +345,7 @@
 
     .tab-btn {
       flex: 1 1 auto;
-      min-height: 38px;
+      min-height: 40px;
       padding: 7px 14px;
       border: none;
       border-radius: var(--radius-sm);
@@ -374,7 +379,7 @@
     /* KPI Strip */
     .kpi-grid {
       display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+      grid-template-columns: repeat(auto-fit, minmax(195px, 1fr));
       gap: 12px;
       margin-bottom: 16px;
     }
@@ -531,8 +536,8 @@
     }
 
     .perf-sum-dot {
-      width: 8px;
-      height: 8px;
+      width: 9px;
+      height: 9px;
       border-radius: 999px;
       flex: 0 0 auto;
     }
@@ -553,12 +558,12 @@
     /* Chart containers */
     .chart-wrap {
       position: relative;
-      height: 290px;
+      height: 305px;
       width: 100%;
     }
 
     .chart-wrap-sm {
-      height: 250px;
+      height: 275px;
     }
 
     .chart-fallback {
@@ -660,7 +665,7 @@
     }
 
     .input, .select {
-      min-height: 36px;
+      min-height: 38px;
       padding: 0 10px;
       border: 1px solid var(--border-strong);
       border-radius: var(--radius-sm);
@@ -675,7 +680,7 @@
     }
 
     .select {
-      flex: 0 1 150px;
+      flex: 0 1 180px;
     }
 
     /* Tables */
@@ -815,7 +820,7 @@
     }
 
     .ms-select {
-      min-height: 30px;
+      min-height: 34px;
       padding: 0 26px 0 9px;
       border: 1px solid var(--border-strong);
       border-radius: 4px;
@@ -827,8 +832,8 @@
     }
 
     .ms-select:focus {
-      outline: 2px solid rgba(95, 141, 62, 0.25);
-      border-color: #5f8d3e;
+      outline: 2px solid rgba(31, 122, 62, 0.25);
+      border-color: #1f7a3e;
     }
 
     .ms-toolbar-sep {
@@ -882,7 +887,7 @@
 
     .ms-chart-canvas-box {
       position: relative;
-      height: 245px;
+      height: 260px;
       width: 100%;
     }
 
@@ -932,9 +937,9 @@
 
     .ms-annual-table th.ms-label-col,
     .ms-annual-table td.ms-label-col {
-      width: 174px;
-      min-width: 174px;
-      max-width: 174px;
+      width: var(--ms-label-col-width);
+      min-width: var(--ms-label-col-width);
+      max-width: var(--ms-label-col-width);
       text-align: left;
       padding: 7px 12px;
       background: #ffffff;
@@ -979,35 +984,38 @@
 
     .ms-line-swatch {
       display: inline-block;
-      width: 14px;
-      height: 3px;
+      width: 16px;
+      height: 3.5px;
       border-radius: 2px;
       flex: 0 0 auto;
     }
 
     .ms-line-swatch-total {
-      background: #5f8d3e;
+      background: #1f7a3e;
     }
 
     .ms-line-swatch-index {
-      background: #525866;
-      height: 2px;
+      background: #d97706;
+    }
+
+    .ms-line-swatch-index.is-cash {
+      background: #475569;
     }
 
     .ms-bar-swatch {
       display: inline-flex;
       align-items: flex-end;
       gap: 2px;
-      width: 14px;
+      width: 16px;
       height: 12px;
       flex: 0 0 auto;
     }
 
     .ms-bar-swatch span {
       display: inline-block;
-      width: 5px;
-      background: #94be6c;
-      border: 1px solid #5f8d3e;
+      width: 6px;
+      background: rgba(74, 165, 104, 0.52);
+      border: 1px solid #1f7a3e;
       border-radius: 1px 1px 0 0;
     }
 
@@ -1021,7 +1029,7 @@
 
     .ms-index-sub {
       display: block;
-      padding-left: 35px;
+      padding-left: 37px;
       font-size: 0.68rem;
       color: #64748b;
       font-weight: 500;
@@ -1125,7 +1133,7 @@
 
     .ms-trailing-table thead th.ms-tr-label {
       text-align: left;
-      min-width: 110px;
+      min-width: 124px;
     }
 
     .ms-ann-sub {
@@ -1168,7 +1176,7 @@
     }
 
     .ms-custom-btn:hover {
-      color: #5f8d3e;
+      color: #1f7a3e;
     }
 
     .ms-custom-bar {
@@ -1190,7 +1198,7 @@
     }
 
     .ms-select-sm {
-      min-height: 28px;
+      min-height: 32px;
       padding: 0 8px;
       border: 1px solid var(--border-strong);
       border-radius: 4px;
@@ -1201,7 +1209,7 @@
     }
 
     .btn-sm {
-      min-height: 28px;
+      min-height: 32px;
       padding: 0 10px;
       font-size: 0.76rem;
     }
@@ -1260,7 +1268,7 @@
         font-size: 1.15rem;
       }
       .chart-wrap {
-        height: 240px;
+        height: 255px;
       }
     }
 
@@ -1527,7 +1535,7 @@
                     <th class="ms-label-col" scope="row">
                       <label class="ms-series-toggle">
                         <input type="checkbox" id="chkIndexReturn" checked>
-                        <span class="ms-line-swatch ms-line-swatch-index" aria-hidden="true"></span>
+                        <span id="indexReturnSwatch" class="ms-line-swatch ms-line-swatch-index" aria-hidden="true"></span>
                         <span>Index Return</span>
                       </label>
                       <span id="indexReturnRowSub" class="ms-index-sub">S&amp;P 500 TR</span>
@@ -1651,11 +1659,12 @@
         slateLight: '#94a3b8',
         amber: '#b45309',
         steel: '#334155',
-        msGreen: '#5f8d3e',
-        msIndex: '#525866',
-        msBarTop: 'rgba(138, 182, 98, 0.56)',
-        msBarBottom: 'rgba(178, 210, 146, 0.18)',
-        msBarBorder: 'rgba(110, 152, 74, 0.58)',
+        msGreen: '#1f7a3e',
+        msSpOrange: '#d97706',
+        msCashSlate: '#475569',
+        msBarTop: 'rgba(74, 165, 104, 0.34)',
+        msBarBottom: 'rgba(148, 212, 165, 0.12)',
+        msBarBorder: 'rgba(31, 122, 62, 0.42)',
         bars: ['#1e3a5f', '#0f766e', '#475569', '#b45309', '#3b6d8c', '#64748b'],
       };
 
@@ -1674,7 +1683,7 @@
         sp500: 'S&P 500 TR',
         cash: 'Cash (3M T-Bill)',
       };
-      var MS_LABEL_COL_WIDTH = 174;
+      var MS_LABEL_COL_WIDTH = 204;
       var SHORT_MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
       var state = {
@@ -1794,6 +1803,12 @@
 
       function hasChartJs() {
         return typeof window.Chart === 'function';
+      }
+
+      function configureChartDefaults() {
+        if (hasChartJs() && window.Chart.defaults && window.Chart.defaults.font) {
+          window.Chart.defaults.font.size = 14;
+        }
       }
 
       function renderChartFallback(containerId, note, items) {
@@ -1969,6 +1984,7 @@
           return;
         }
 
+        configureChartDefaults();
         var canvas = ensureCanvas('nwChartContainer', 'nwTimelineCanvas');
         var labels = history.map(function (p) { return p.date; });
         var dsPrimary = {
@@ -2003,8 +2019,10 @@
             maintainAspectRatio: false,
             interaction: { mode: 'index', intersect: false },
             plugins: {
-              legend: { position: 'top', align: 'end', labels: { boxWidth: 12, font: { size: 11 } } },
+              legend: { position: 'top', align: 'end', labels: { boxWidth: 14, font: { size: 13 } } },
               tooltip: {
+                titleFont: { size: 14 },
+                bodyFont: { size: 14 },
                 callbacks: {
                   label: function (ctx) {
                     return ctx.dataset.label + ': ' + fmtCurrency(ctx.parsed.y);
@@ -2018,11 +2036,11 @@
               },
             },
             scales: {
-              x: { grid: { display: false }, ticks: { maxTicksLimit: 8, font: { size: 11 }, color: '#64748b' } },
+              x: { grid: { display: false }, ticks: { maxTicksLimit: 8, font: { size: 13 }, color: '#64748b' } },
               y: {
                 grid: { color: '#f1f5f9' },
                 ticks: {
-                  font: { size: 11 },
+                  font: { size: 13 },
                   color: '#64748b',
                   callback: function (v) { return fmtCurrency(v, true); },
                 },
@@ -2381,6 +2399,7 @@
           return;
         }
 
+        configureChartDefaults();
         var barColor = isTheme ? PALETTE.navy : (isSector ? PALETTE.steelBlue : PALETTE.teal);
         var canvas = ensureCanvas('exposureChartContainer', 'exposureCanvas');
         state.charts.exposure = new window.Chart(canvas.getContext('2d'), {
@@ -2402,6 +2421,8 @@
             plugins: {
               legend: { display: false },
               tooltip: {
+                titleFont: { size: 14 },
+                bodyFont: { size: 14 },
                 callbacks: {
                   label: function (ctx) {
                     var item = rawItems[ctx.dataIndex];
@@ -2419,12 +2440,12 @@
               x: {
                 grid: { color: '#f1f5f9' },
                 ticks: {
-                  font: { size: 11 },
+                  font: { size: 13 },
                   color: '#64748b',
                   callback: function (v) { return v + '%'; },
                 },
               },
-              y: { grid: { display: false }, ticks: { font: { size: 11 }, color: '#334155' } },
+              y: { grid: { display: false }, ticks: { font: { size: 13 }, color: '#334155' } },
             },
           },
         });
@@ -3509,8 +3530,9 @@
           box.appendChild(item);
         }
 
+        var benchColor = isCash ? PALETTE.msCashSlate : PALETTE.msSpOrange;
         appendMetric('Portfolio', fmtSignedPctPoints(sum.portPct, 1), PALETTE.msGreen, '');
-        appendMetric(benchName, fmtSignedPctPoints(benchPct, 1), PALETTE.msIndex, '');
+        appendMetric(benchName, fmtSignedPctPoints(benchPct, 1), benchColor, '');
         if (alphaPct !== null) {
           appendMetric('Alpha', fmtSignedPctPoints(alphaPct, 1), '', signClass(alphaPct));
         }
@@ -3524,7 +3546,7 @@
         // Synchronize min-width across chart + table so columns align cleanly on any viewport
         var syncInner = byId('msSyncInner');
         if (syncInner) {
-          var minPx = annualCols.length > 10 ? (MS_LABEL_COL_WIDTH + annualCols.length * 56) : 0;
+          var minPx = annualCols.length > 10 ? (MS_LABEL_COL_WIDTH + annualCols.length * 64) : 0;
           syncInner.style.minWidth = minPx > 0 ? (minPx + 'px') : '100%';
         }
 
@@ -3554,6 +3576,8 @@
         var isCash = state.compareTo === 'cash';
         var subEl = byId('indexReturnRowSub');
         if (subEl) subEl.textContent = COMPARE_BENCHMARKS[state.compareTo] || 'S&P 500 TR';
+        var idxSwatch = byId('indexReturnSwatch');
+        if (idxSwatch) idxSwatch.classList.toggle('is-cash', isCash);
 
         var hasAnyPersonal = annualCols.some(function (c) { return isValidNum(c.irr); });
         var persLabel = byId('personalReturnRowLabel');
@@ -3626,6 +3650,7 @@
           return;
         }
 
+        configureChartDefaults();
         var canvas = ensureCanvas('perfGrowthContainer', 'perfGrowthCanvas');
         var rangeKey = win.rangeKey || 'ALL';
         var isSingleYearIntra = (rangeKey === 'YTD' || rangeKey === '1Y') && annualCols.length <= 1 && pts.length > 2;
@@ -3786,19 +3811,20 @@
           },
         };
 
+        var benchColor = isCash ? PALETTE.msCashSlate : PALETTE.msSpOrange;
         var datasets = [];
         if (state.showIndexReturn && indexLinePts.length > 0) {
           datasets.push({
             label: 'Index Return (' + benchName + ')',
             data: indexLinePts,
-            borderColor: PALETTE.msIndex,
+            borderColor: benchColor,
             backgroundColor: 'transparent',
             fill: false,
             tension: 0.08,
-            borderWidth: 1.5,
+            borderWidth: isCash ? 3.0 : 3.2,
             pointRadius: 0,
-            pointHoverRadius: 3.5,
-            pointHoverBackgroundColor: PALETTE.msIndex,
+            pointHoverRadius: 5,
+            pointHoverBackgroundColor: benchColor,
             order: 2,
           });
         }
@@ -3810,9 +3836,9 @@
             backgroundColor: 'transparent',
             fill: false,
             tension: 0.08,
-            borderWidth: 2.3,
+            borderWidth: 3.4,
             pointRadius: 0,
-            pointHoverRadius: 4,
+            pointHoverRadius: 5,
             pointHoverBackgroundColor: PALETTE.msGreen,
             order: 1,
           });
@@ -3825,7 +3851,7 @@
             borderColor: 'transparent',
             backgroundColor: 'transparent',
             pointRadius: 0,
-            pointHoverRadius: 4,
+            pointHoverRadius: 5,
             pointHoverBackgroundColor: PALETTE.msGreen,
           });
         }
@@ -3839,12 +3865,14 @@
             maintainAspectRatio: false,
             animation: { duration: 220 },
             layout: {
-              padding: { left: 0, right: 0, top: 22, bottom: 4 },
+              padding: { left: 0, right: 0, top: 26, bottom: 4 },
             },
             interaction: { mode: 'index', intersect: false },
             plugins: {
               legend: { display: false },
               tooltip: {
+                titleFont: { size: 14 },
+                bodyFont: { size: 14 },
                 callbacks: {
                   title: function (items) {
                     if (!items || !items.length) return '';
@@ -3898,7 +3926,7 @@
                 ticks: {
                   display: isSingleYearIntra,
                   maxTicksLimit: 7,
-                  font: { size: 10 },
+                  font: { size: 12 },
                   color: '#64748b',
                   callback: function (v) {
                     if (!isSingleYearIntra || pts.length < 2) return '';
@@ -3922,7 +3950,7 @@
                 ticks: {
                   padding: 10,
                   maxTicksLimit: 6,
-                  font: { size: 11 },
+                  font: { size: 13 },
                   color: '#475569',
                   callback: function (v) {
                     var num = Number(v);
