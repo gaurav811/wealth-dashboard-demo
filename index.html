@@ -464,6 +464,17 @@
       gap: 2px;
     }
 
+    .segmented-wrap {
+      flex-wrap: wrap;
+    }
+
+    .chart-controls {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+    }
+
     .seg-btn {
       border: none;
       background: transparent;
@@ -474,12 +485,69 @@
       border-radius: 4px;
       cursor: pointer;
       white-space: nowrap;
+      transition: background 0.12s ease, color 0.12s ease;
+    }
+
+    .seg-btn:hover:not(.active):not(:disabled) {
+      color: var(--ink);
+      background: rgba(255, 255, 255, 0.55);
     }
 
     .seg-btn.active {
       background: var(--surface);
       color: var(--ink);
       box-shadow: 0 1px 2px rgba(15, 23, 42, 0.08);
+    }
+
+    .seg-btn:disabled {
+      opacity: 0.45;
+      cursor: not-allowed;
+    }
+
+    /* Performance Range Summary Strip */
+    .perf-range-summary {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px 18px;
+      padding: 8px 12px;
+      margin-bottom: 12px;
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      font-size: 0.8rem;
+      color: var(--ink-secondary);
+    }
+
+    .perf-range-summary.hidden {
+      display: none;
+    }
+
+    .perf-sum-metric {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      white-space: nowrap;
+    }
+
+    .perf-sum-dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 999px;
+      flex: 0 0 auto;
+    }
+
+    .perf-sum-metric strong {
+      font-variant-numeric: tabular-nums;
+      color: var(--ink);
+    }
+
+    .perf-sum-metric strong.val-pos {
+      color: var(--emerald);
+    }
+
+    .perf-sum-metric strong.val-neg {
+      color: var(--neg-ink);
     }
 
     /* Chart containers */
@@ -965,14 +1033,26 @@
         <div class="card">
           <div class="card-header">
             <div>
-              <div id="perfGrowthTitle" class="card-title">Cumulative Return % (2009–Present)</div>
-              <div id="perfGrowthSub" class="card-subtitle">Time-weighted portfolio return vs. S&amp;P 500 Total Return</div>
+              <div id="perfGrowthTitle" class="card-title">Cumulative Return % (Since Beginning)</div>
+              <div id="perfGrowthSub" class="card-subtitle">Rebased to 0.0% at start of selected period · Portfolio vs. S&amp;P 500 TR &amp; Cash (3M T-Bill)</div>
             </div>
-            <div class="segmented" role="group" aria-label="Growth metric">
-              <button class="seg-btn active" type="button" data-growth-mode="pct">Cumulative %</button>
-              <button class="seg-btn" type="button" data-growth-mode="dollars">Dollar Growth ($)</button>
+            <div class="chart-controls">
+              <div id="perfRangeControls" class="segmented segmented-wrap" role="group" aria-label="Cumulative return range">
+                <button class="seg-btn" type="button" data-perf-range="YTD" aria-pressed="false">YTD</button>
+                <button class="seg-btn" type="button" data-perf-range="1Y" aria-pressed="false">1Y</button>
+                <button class="seg-btn" type="button" data-perf-range="2Y" aria-pressed="false">2Y</button>
+                <button class="seg-btn" type="button" data-perf-range="3Y" aria-pressed="false">3Y</button>
+                <button class="seg-btn" type="button" data-perf-range="5Y" aria-pressed="false">5Y</button>
+                <button class="seg-btn" type="button" data-perf-range="10Y" aria-pressed="false">10Y</button>
+                <button class="seg-btn active" type="button" data-perf-range="ALL" aria-pressed="true">Since Beginning</button>
+              </div>
+              <div class="segmented" role="group" aria-label="Growth metric">
+                <button class="seg-btn active" type="button" data-growth-mode="pct">Cumulative %</button>
+                <button class="seg-btn" type="button" data-growth-mode="dollars">Dollar Growth ($)</button>
+              </div>
             </div>
           </div>
+          <div id="perfRangeSummary" class="perf-range-summary" aria-live="polite"></div>
           <div id="perfGrowthContainer" class="chart-wrap">
             <canvas id="perfGrowthCanvas"></canvas>
           </div>
@@ -1065,6 +1145,16 @@
 
       var HOLDINGS_TAX_BUCKETS = ['Taxable', '401k (incl. SDBA)', 'Roth+HSA'];
       var ACCOUNT_GROUP_ORDER = ['Banking', '401k', 'Roth+HSA', 'Taxable', 'Real Estate & Mortgage', 'Other Accounts'];
+      var PERF_RANGE_LABELS = {
+        YTD: 'YTD',
+        '1Y': '1-Year',
+        '2Y': '2-Year',
+        '3Y': '3-Year',
+        '5Y': '5-Year',
+        '10Y': '10-Year',
+        ALL: 'Since Beginning',
+      };
+      var SHORT_MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
       var state = {
         data: null,
@@ -1072,6 +1162,7 @@
         holdingsView: 'consolidated',
         exposureMode: 'theme',
         growthMode: 'pct',
+        perfRange: 'ALL',
         sortCol: 'marketValue',
         sortDir: 'desc',
         filters: { search: '', owner: '', tax: '', assetClass: '' },
@@ -2012,41 +2103,476 @@
         syncItem.appendChild(createEl('strong', '', kpis.asOf || '—'));
         strip.appendChild(syncItem);
 
-        renderGrowthChart(perf.monthlySeries || []);
+        renderGrowthChart(perf);
         renderAnnualChart(perf.annual || []);
         renderTrailingTable(perf.trailing || []);
         renderFiveYearTable(perf.fiveYear || []);
       }
 
-      function renderGrowthChart(series) {
+      function fmtSignedPctPoints(pctPts, decimals) {
+        if (pctPts === null || pctPts === undefined || !isFinite(pctPts)) return '—';
+        var d = decimals !== undefined ? decimals : 1;
+        var rounded = Math.abs(pctPts) < Math.pow(10, -(d + 1)) ? 0 : pctPts;
+        var prefix = rounded > 0 ? '+' : '';
+        return prefix + rounded.toFixed(d) + '%';
+      }
+
+      function fmtRebased100k(pctPts) {
+        if (pctPts === null || pctPts === undefined || !isFinite(pctPts)) return '';
+        var val = 100000 * (1 + pctPts / 100);
+        var abs = Math.abs(val);
+        var sign = val < 0 ? '-' : '';
+        if (abs >= 1e6) return sign + '$' + (abs / 1e6).toFixed(2) + 'M';
+        return sign + '$' + (abs / 1e3).toFixed(1) + 'k';
+      }
+
+      function pad2Num(n) {
+        return n < 10 ? '0' + n : String(n);
+      }
+
+      function prevMonthEndIso(year, month) {
+        var d = new Date(Date.UTC(year, month - 1, 0));
+        return d.getUTCFullYear() + '-' + pad2Num(d.getUTCMonth() + 1) + '-' + pad2Num(d.getUTCDate());
+      }
+
+      function fmtMonthYearShort(year, month) {
+        var m = SHORT_MONTHS[(month || 1) - 1] || '';
+        return m ? (m + ' ' + year) : String(year);
+      }
+
+      function isValidNum(v) {
+        return typeof v === 'number' && isFinite(v);
+      }
+
+      /**
+       * Normalizes Performance Engine monthlySeries (or annual fallback) into an explicit
+       * $100k-anchored wealth-index series without double-prepending a Start row, then slices
+       * and rebases Portfolio, S&P 500 TR, and Cash (3M T-Bill) to exact 0.0% at the start
+       * of the selected window (`YTD`, `1Y`, `2Y`, `3Y`, `5Y`, `10Y`, `ALL`).
+       */
+      function computeCumulativeReturnWindow(perfInput, rangeKey) {
+        var key = PERF_RANGE_LABELS[rangeKey] ? rangeKey : 'ALL';
+        var perf = Array.isArray(perfInput) ? { monthlySeries: perfInput, annual: [] } : (perfInput || {});
+        var monthly = Array.isArray(perf.monthlySeries) ? perf.monthlySeries : [];
+        var annual = Array.isArray(perf.annual) ? perf.annual : [];
+
+        var basePoints = [];
+        var granularity = 'monthly';
+
+        var validMonthly = monthly.filter(function (p) {
+          return p && typeof p.date === 'string' && /^\d{4}-\d{2}-\d{2}/.test(p.date) &&
+            (isValidNum(p.portfolioCumPct) || isValidNum(p.spCumPct) || isValidNum(p.port));
+        }).slice().sort(function (a, b) {
+          return a.date < b.date ? -1 : (a.date > b.date ? 1 : 0);
+        });
+
+        if (validMonthly.length > 0) {
+          var hasSpM = false;
+          var hasCashM = false;
+          var hasIrxOnlyM = false;
+          for (var i = 0; i < validMonthly.length; i++) {
+            var mp = validMonthly[i];
+            if (isValidNum(mp.spCumPct) || isValidNum(mp.sp500)) hasSpM = true;
+            if (isValidNum(mp.cashCumPct) || isValidNum(mp.cash)) hasCashM = true;
+            if (!isValidNum(mp.cashCumPct) && !isValidNum(mp.cash) && isValidNum(mp.irxPct)) hasIrxOnlyM = true;
+          }
+
+          var fallbackCashFactor = 1.0;
+          var lastIrx = 0;
+          for (var j = 0; j < validMonthly.length; j++) {
+            var r = validMonthly[j];
+            var yr = parseInt(r.date.slice(0, 4), 10);
+            var mo = parseInt(r.date.slice(5, 7), 10);
+            var portIdx = isValidNum(r.port) ? r.port
+              : (isValidNum(r.portfolioCumPct) ? 100000 * (1 + r.portfolioCumPct) : null);
+            var spIdx = isValidNum(r.sp500) ? r.sp500
+              : (isValidNum(r.spCumPct) ? 100000 * (1 + r.spCumPct) : null);
+            var cashIdx = null;
+            if (isValidNum(r.cash)) {
+              cashIdx = r.cash;
+            } else if (isValidNum(r.cashCumPct)) {
+              cashIdx = 100000 * (1 + r.cashCumPct);
+            } else if (hasIrxOnlyM) {
+              if (isValidNum(r.irxPct)) lastIrx = Math.max(0, r.irxPct);
+              var yStep = 1 / 12;
+              if (j > 0) {
+                var pMs = Date.parse(validMonthly[j - 1].date + 'T00:00:00Z');
+                var cMs = Date.parse(r.date + 'T00:00:00Z');
+                if (isValidNum(pMs) && isValidNum(cMs) && cMs > pMs) {
+                  var dDiff = (cMs - pMs) / 86400000;
+                  yStep = (dDiff >= 20 && dDiff <= 35) ? (1 / 12) : (dDiff / 365.25);
+                }
+              }
+              fallbackCashFactor *= Math.pow(1 + lastIrx / 100, yStep);
+              cashIdx = 100000 * fallbackCashFactor;
+              hasCashM = true;
+            }
+
+            basePoints.push({
+              date: r.date,
+              label: r.label || r.date.slice(0, 7),
+              year: yr,
+              month: mo,
+              portIdx: portIdx,
+              spIdx: spIdx,
+              cashIdx: cashIdx,
+              portfolioValue: isValidNum(r.portfolioValue) ? r.portfolioValue : null,
+              spCfValue: isValidNum(r.spCfValue) ? r.spCfValue : null,
+              isStartAnchor: !!r.isStartAnchor || String(r.label || '').toLowerCase() === 'start',
+            });
+          }
+
+          var firstM = basePoints[0];
+          var alreadyAnchoredM = !!(firstM && (
+            firstM.isStartAnchor ||
+            (firstM.portIdx !== null && Math.abs(firstM.portIdx - 100000) < 1e-6 &&
+              (firstM.spIdx === null || Math.abs(firstM.spIdx - 100000) < 1e-6) &&
+              (firstM.cashIdx === null || Math.abs(firstM.cashIdx - 100000) < 1e-6))
+          ));
+          if (firstM && !alreadyAnchoredM) {
+            var aDate = prevMonthEndIso(firstM.year, firstM.month);
+            basePoints.unshift({
+              date: aDate,
+              label: 'Start',
+              year: parseInt(aDate.slice(0, 4), 10),
+              month: parseInt(aDate.slice(5, 7), 10),
+              portIdx: 100000,
+              spIdx: hasSpM ? 100000 : null,
+              cashIdx: hasCashM ? 100000 : null,
+              portfolioValue: null,
+              spCfValue: null,
+              isStartAnchor: true,
+            });
+          } else if (firstM) {
+            firstM.isStartAnchor = true;
+            if (!firstM.label) firstM.label = 'Start';
+          }
+        } else if (annual.length > 0) {
+          granularity = 'annual';
+          var hasIndexFields = annual.some(function (a) { return a && isValidNum(a.port); });
+          if (hasIndexFields) {
+            for (var a = 0; a < annual.length; a++) {
+              var ar = annual[a];
+              var ymMatch = String(ar.year !== undefined ? ar.year : (ar.label || '')).match(/(\d{4})/);
+              var aYr = ymMatch ? parseInt(ymMatch[1], 10) : (2009 + a);
+              basePoints.push({
+                date: ar.date || (aYr + '-12-31'),
+                label: ar.label || String(ar.year || aYr),
+                year: aYr,
+                month: 12,
+                portIdx: isValidNum(ar.port) ? ar.port : null,
+                spIdx: isValidNum(ar.sp500) ? ar.sp500 : null,
+                cashIdx: isValidNum(ar.cash) ? ar.cash : null,
+                portfolioValue: null,
+                spCfValue: null,
+                isStartAnchor: !!ar.isStartAnchor || String(ar.label || '').toLowerCase() === 'start',
+              });
+            }
+            var fA = basePoints[0];
+            var alreadyAnchoredA = !!(fA && (
+              fA.isStartAnchor ||
+              (fA.portIdx !== null && Math.abs(fA.portIdx - 100000) < 1e-6 &&
+                (fA.spIdx === null || Math.abs(fA.spIdx - 100000) < 1e-6) &&
+                (fA.cashIdx === null || Math.abs(fA.cashIdx - 100000) < 1e-6))
+            ));
+            if (fA && !alreadyAnchoredA) {
+              basePoints.unshift({
+                date: (fA.year - 1) + '-12-31',
+                label: 'Start',
+                year: fA.year - 1,
+                month: 12,
+                portIdx: 100000,
+                spIdx: basePoints.some(function (x) { return x.spIdx !== null; }) ? 100000 : null,
+                cashIdx: basePoints.some(function (x) { return x.cashIdx !== null; }) ? 100000 : null,
+                portfolioValue: null,
+                spCfValue: null,
+                isStartAnchor: true,
+              });
+            }
+          } else {
+            var parsedAnnual = [];
+            for (var k = 0; k < annual.length; k++) {
+              var row = annual[k];
+              if (!row) continue;
+              var mYr = String(row.year || '').match(/(\d{4})/);
+              if (!mYr) continue;
+              var pRet = isValidNum(row.twr) ? row.twr : (isValidNum(row.irr) ? row.irr : null);
+              var sRet = isValidNum(row.sp500Tr) ? row.sp500Tr : null;
+              var cRet = isValidNum(row.cash) ? row.cash : null;
+              if (pRet === null && sRet === null) continue;
+              parsedAnnual.push({
+                yearNum: parseInt(mYr[1], 10),
+                label: String(row.year),
+                pRet: pRet,
+                sRet: sRet,
+                cRet: cRet,
+              });
+            }
+            parsedAnnual.sort(function (a, b) { return a.yearNum - b.yearNum; });
+            if (parsedAnnual.length > 0) {
+              var hasSpA = parsedAnnual.some(function (x) { return x.sRet !== null; });
+              var hasCashA = parsedAnnual.some(function (x) { return x.cRet !== null; });
+              var firstYrA = parsedAnnual[0].yearNum;
+              var pIdx = 100000;
+              var sIdx = 100000;
+              var cIdx = 100000;
+              basePoints.push({
+                date: (firstYrA - 1) + '-12-31',
+                label: 'Start',
+                year: firstYrA - 1,
+                month: 12,
+                portIdx: 100000,
+                spIdx: hasSpA ? 100000 : null,
+                cashIdx: hasCashA ? 100000 : null,
+                portfolioValue: null,
+                spCfValue: null,
+                isStartAnchor: true,
+              });
+              for (var q = 0; q < parsedAnnual.length; q++) {
+                var ar2 = parsedAnnual[q];
+                if (ar2.pRet !== null) pIdx *= (1 + ar2.pRet);
+                if (hasSpA && ar2.sRet !== null) sIdx *= (1 + ar2.sRet);
+                if (hasCashA && ar2.cRet !== null) cIdx *= (1 + ar2.cRet);
+                basePoints.push({
+                  date: ar2.yearNum + '-12-31',
+                  label: ar2.label,
+                  year: ar2.yearNum,
+                  month: 12,
+                  portIdx: ar2.pRet !== null ? pIdx : null,
+                  spIdx: hasSpA && ar2.sRet !== null ? sIdx : null,
+                  cashIdx: hasCashA && ar2.cRet !== null ? cIdx : null,
+                  portfolioValue: null,
+                  spCfValue: null,
+                  isStartAnchor: false,
+                });
+              }
+            }
+          }
+        }
+
+        if (basePoints.length === 0) {
+          return {
+            rangeKey: key,
+            granularity: granularity,
+            points: [],
+            hasCash: false,
+            hasSp: false,
+            clamped: false,
+            summary: { spanLabel: '', portPct: null, spPct: null, cashPct: null, vsSpPct: null },
+          };
+        }
+
+        var n = basePoints.length;
+        var latest = basePoints[n - 1];
+        var ymOf = function (pt) { return pt.year * 12 + pt.month; };
+        var baseIdx = 0;
+        var clamped = false;
+
+        if (key === 'ALL') {
+          baseIdx = 0;
+        } else {
+          var targetYM;
+          if (key === 'YTD') {
+            targetYM = (latest.year - 1) * 12 + 12;
+          } else {
+            var yearsBack = parseInt(key, 10);
+            targetYM = (latest.year - yearsBack) * 12 + latest.month;
+          }
+          var foundIdx = -1;
+          for (var idx = n - 2; idx >= 0; idx--) {
+            if (ymOf(basePoints[idx]) <= targetYM) {
+              foundIdx = idx;
+              break;
+            }
+          }
+          if (foundIdx === -1) {
+            baseIdx = 0;
+            clamped = true;
+          } else {
+            baseIdx = foundIdx;
+          }
+        }
+
+        if (n >= 2 && baseIdx >= n - 1) {
+          baseIdx = n - 2;
+        }
+
+        var basePt = basePoints[baseIdx];
+        var sliced = basePoints.slice(baseIdx);
+        var rebased = [];
+        var hasCash = false;
+        var hasSp = false;
+
+        for (var s = 0; s < sliced.length; s++) {
+          var pt = sliced[s];
+          var portCum = (pt.portIdx !== null && basePt.portIdx !== null && basePt.portIdx > 0)
+            ? ((pt.portIdx / basePt.portIdx) - 1) * 100
+            : null;
+          var spCum = (pt.spIdx !== null && basePt.spIdx !== null && basePt.spIdx > 0)
+            ? ((pt.spIdx / basePt.spIdx) - 1) * 100
+            : null;
+          var cashCum = (pt.cashIdx !== null && basePt.cashIdx !== null && basePt.cashIdx > 0)
+            ? ((pt.cashIdx / basePt.cashIdx) - 1) * 100
+            : null;
+          if (spCum !== null) hasSp = true;
+          if (cashCum !== null) hasCash = true;
+          rebased.push({
+            date: pt.date,
+            label: pt.label,
+            year: pt.year,
+            month: pt.month,
+            isStartAnchor: pt.isStartAnchor,
+            portCumPct: portCum !== null ? Math.round(portCum * 100) / 100 : null,
+            spCumPct: spCum !== null ? Math.round(spCum * 100) / 100 : null,
+            cashCumPct: cashCum !== null ? Math.round(cashCum * 100) / 100 : null,
+            portRebased100k: portCum !== null ? Math.round(100000 * (1 + portCum / 100)) : null,
+            spRebased100k: spCum !== null ? Math.round(100000 * (1 + spCum / 100)) : null,
+            cashRebased100k: cashCum !== null ? Math.round(100000 * (1 + cashCum / 100)) : null,
+            portfolioValue: pt.portfolioValue,
+            spCfValue: pt.spCfValue,
+          });
+        }
+
+        var spanLabel = '';
+        var endPt = rebased[rebased.length - 1];
+        if (key === 'YTD') {
+          spanLabel = latest.year + ' YTD';
+        } else if (basePt.isStartAnchor) {
+          var firstActive = basePoints.length > 1 ? basePoints[1] : latest;
+          spanLabel = firstActive.year === latest.year
+            ? String(latest.year)
+            : (firstActive.year + '–' + latest.year);
+        } else if (granularity === 'annual' || (basePt.month === 12 && latest.month === 12)) {
+          spanLabel = basePt.year + '–' + latest.year;
+        } else {
+          spanLabel = fmtMonthYearShort(basePt.year, basePt.month) + '–' + fmtMonthYearShort(latest.year, latest.month);
+        }
+
+        var vsSp = (endPt && endPt.portCumPct !== null && endPt.spCumPct !== null)
+          ? Math.round((endPt.portCumPct - endPt.spCumPct) * 100) / 100
+          : null;
+
+        return {
+          rangeKey: key,
+          granularity: granularity,
+          points: rebased,
+          hasCash: hasCash,
+          hasSp: hasSp,
+          clamped: clamped,
+          summary: {
+            spanLabel: spanLabel,
+            portPct: endPt ? endPt.portCumPct : null,
+            spPct: endPt ? endPt.spCumPct : null,
+            cashPct: endPt ? endPt.cashCumPct : null,
+            vsSpPct: vsSp,
+          },
+        };
+      }
+
+      function renderPerfRangeSummary(win, isPct) {
+        var box = byId('perfRangeSummary');
+        if (!box) return;
+        clearEl(box);
+
+        if (!win || !win.points || win.points.length === 0) {
+          box.classList.add('hidden');
+          return;
+        }
+        box.classList.remove('hidden');
+
+        var sum = win.summary || {};
+        var spanText = sum.spanLabel || PERF_RANGE_LABELS[win.rangeKey] || '';
+        if (win.clamped && win.rangeKey !== 'ALL') {
+          spanText += ' (full history)';
+        }
+        box.appendChild(createEl('span', 'pill pill-neutral', spanText));
+
+        function appendMetric(label, valueText, dotColor, valueCls) {
+          var item = createEl('span', 'perf-sum-metric');
+          if (dotColor) {
+            var dot = createEl('span', 'perf-sum-dot');
+            dot.style.background = dotColor;
+            item.appendChild(dot);
+          }
+          item.appendChild(createEl('span', '', label));
+          item.appendChild(createEl('strong', valueCls || '', valueText));
+          box.appendChild(item);
+        }
+
+        if (isPct) {
+          appendMetric('Portfolio', fmtSignedPctPoints(sum.portPct, 1), PALETTE.navy, '');
+          if (win.hasSp) {
+            appendMetric('S&P 500 TR', fmtSignedPctPoints(sum.spPct, 1), PALETTE.slate, '');
+          }
+          if (win.hasCash) {
+            appendMetric('Cash', fmtSignedPctPoints(sum.cashPct, 1), PALETTE.amber, '');
+          }
+          if (sum.vsSpPct !== null && sum.vsSpPct !== undefined) {
+            appendMetric('vs S&P', fmtSignedPctPoints(sum.vsSpPct, 1), '', signClass(sum.vsSpPct));
+          }
+        } else {
+          var dollarPts = win.points.filter(function (p) { return p.portfolioValue !== null; });
+          var lastD = dollarPts.length > 0 ? dollarPts[dollarPts.length - 1] : null;
+          if (lastD) {
+            appendMetric('Portfolio', fmtCurrency(lastD.portfolioValue), PALETTE.navy, '');
+            if (lastD.spCfValue !== null) {
+              appendMetric('S&P 500 TR', fmtCurrency(lastD.spCfValue), PALETTE.slate, '');
+              var diff = lastD.portfolioValue - lastD.spCfValue;
+              appendMetric('vs S&P', fmtSignedCurrency(diff), '', signClass(diff));
+            }
+          }
+        }
+      }
+
+      function renderGrowthChart(perf) {
         destroyChart('perfGrowth');
         var isPct = state.growthMode === 'pct';
+        var rangeKey = state.perfRange || 'ALL';
+        var win = computeCumulativeReturnWindow(perf, rangeKey);
+        var rangeLabel = PERF_RANGE_LABELS[rangeKey] || 'Since Beginning';
+        var spanSuffix = (win.summary && win.summary.spanLabel) ? ' (' + win.summary.spanLabel + ')' : '';
+
         byId('perfGrowthTitle').textContent = isPct
-          ? 'Cumulative Return % (2009–Present)'
-          : 'Dollar Growth ($): Portfolio vs. S&P 500 TR Same Flows';
+          ? 'Cumulative Return % — ' + rangeLabel
+          : 'Dollar Growth ($)' + spanSuffix + ': Portfolio vs. S&P 500 TR Same Flows';
         byId('perfGrowthSub').textContent = isPct
-          ? 'Time-weighted cumulative return vs. S&P 500 Total Return'
+          ? 'Rebased to 0.0% at start of window · Portfolio vs. S&P 500 TR' + (win.hasCash ? ' & Cash (3M T-Bill)' : '')
           : 'Actual portfolio value vs. S&P 500 TR counterfactual with identical cash flows';
 
-        if (!series || series.length === 0) {
-          renderChartFallback('perfGrowthContainer', 'No Performance Engine monthly series found.', []);
+        renderPerfRangeSummary(win, isPct);
+
+        var pts = win.points || [];
+        var activePts = isPct
+          ? pts
+          : pts.filter(function (p) { return p.portfolioValue !== null && p.portfolioValue > 0; });
+
+        if (activePts.length === 0) {
+          renderChartFallback('perfGrowthContainer', 'No Performance Engine series found.', []);
           return;
         }
 
         if (!hasChartJs()) {
-          var step = Math.max(1, Math.floor(series.length / 8));
-          var pts = [];
-          for (var i = 0; i < series.length; i += step) {
-            pts.push(series[i]);
+          var step = Math.max(1, Math.floor(activePts.length / 8));
+          var sample = [];
+          for (var i = 0; i < activePts.length; i += step) {
+            sample.push(activePts[i]);
           }
-          if (pts[pts.length - 1] !== series[series.length - 1]) pts.push(series[series.length - 1]);
-          var fb = pts.map(function (p) {
+          if (sample[sample.length - 1] !== activePts[activePts.length - 1]) {
+            sample.push(activePts[activePts.length - 1]);
+          }
+          var fb = sample.map(function (p) {
+            var disp;
+            if (isPct) {
+              disp = 'Port ' + fmtSignedPctPoints(p.portCumPct, 1) +
+                (win.hasSp ? ' · S&P ' + fmtSignedPctPoints(p.spCumPct, 1) : '') +
+                (win.hasCash ? ' · Cash ' + fmtSignedPctPoints(p.cashCumPct, 1) : '');
+            } else {
+              disp = 'Port ' + fmtCurrency(p.portfolioValue, true) + ' vs S&P ' + fmtCurrency(p.spCfValue, true);
+            }
             return {
-              label: p.date,
-              value: isPct ? (p.portfolioCumPct || 0) : (p.portfolioValue || 0),
-              display: isPct
-                ? 'Port ' + fmtPct(p.portfolioCumPct, 1) + ' vs S&P ' + fmtPct(p.spCumPct, 1)
-                : 'Port ' + fmtCurrency(p.portfolioValue, true) + ' vs S&P ' + fmtCurrency(p.spCfValue, true),
+              label: p.label,
+              value: isPct ? (p.portCumPct || 0) : (p.portfolioValue || 0),
+              display: disp,
               color: PALETTE.navy,
             };
           });
@@ -2055,48 +2581,121 @@
         }
 
         var canvas = ensureCanvas('perfGrowthContainer', 'perfGrowthCanvas');
-        var labels = series.map(function (p) { return p.date.slice(0, 7); });
-        var portVals = series.map(function (p) {
-          return isPct
-            ? (p.portfolioCumPct !== null ? Math.round(p.portfolioCumPct * 1000) / 10 : null)
-            : p.portfolioValue;
-        });
-        var spVals = series.map(function (p) {
-          return isPct
-            ? (p.spCumPct !== null ? Math.round(p.spCumPct * 1000) / 10 : null)
-            : p.spCfValue;
-        });
+        var labels = activePts.map(function (p) { return p.label; });
+        var showPoints = activePts.length <= 16;
+
+        var datasets = [];
+        var hasNeg = false;
+
+        if (isPct) {
+          var portVals = activePts.map(function (p) {
+            if (p.portCumPct !== null && p.portCumPct < 0) hasNeg = true;
+            return p.portCumPct;
+          });
+          var spVals = activePts.map(function (p) {
+            if (p.spCumPct !== null && p.spCumPct < 0) hasNeg = true;
+            return p.spCumPct;
+          });
+          var cashVals = activePts.map(function (p) {
+            if (p.cashCumPct !== null && p.cashCumPct < 0) hasNeg = true;
+            return p.cashCumPct;
+          });
+
+          datasets.push({
+            label: 'Portfolio',
+            data: portVals,
+            borderColor: PALETTE.navy,
+            backgroundColor: PALETTE.navyFill,
+            fill: false,
+            tension: 0.15,
+            borderWidth: 2.2,
+            pointRadius: showPoints ? 2.5 : 0,
+            pointHoverRadius: 4,
+          });
+          if (win.hasSp) {
+            datasets.push({
+              label: 'S&P 500 TR',
+              data: spVals,
+              borderColor: PALETTE.slate,
+              backgroundColor: 'transparent',
+              fill: false,
+              tension: 0.15,
+              borderWidth: 1.8,
+              borderDash: [5, 4],
+              pointRadius: showPoints ? 2 : 0,
+              pointHoverRadius: 4,
+            });
+          }
+          if (win.hasCash) {
+            datasets.push({
+              label: 'Cash (3M T-Bill)',
+              data: cashVals,
+              borderColor: PALETTE.amber,
+              backgroundColor: 'transparent',
+              fill: false,
+              tension: 0.15,
+              borderWidth: 1.6,
+              borderDash: [2, 3],
+              pointRadius: showPoints ? 1.8 : 0,
+              pointHoverRadius: 4,
+            });
+          }
+        } else {
+          datasets.push({
+            label: 'Portfolio',
+            data: activePts.map(function (p) { return p.portfolioValue; }),
+            borderColor: PALETTE.navy,
+            backgroundColor: PALETTE.navyFill,
+            fill: true,
+            tension: 0.15,
+            borderWidth: 2,
+            pointRadius: showPoints ? 2.5 : 0,
+            pointHoverRadius: 4,
+          });
+          datasets.push({
+            label: 'S&P 500 TR',
+            data: activePts.map(function (p) { return p.spCfValue; }),
+            borderColor: PALETTE.slate,
+            backgroundColor: 'transparent',
+            fill: false,
+            tension: 0.15,
+            borderWidth: 1.8,
+            borderDash: [5, 4],
+            pointRadius: showPoints ? 2 : 0,
+            pointHoverRadius: 4,
+          });
+        }
+
+        var zeroBaselinePlugin = {
+          id: 'zeroBaseline',
+          beforeDatasetsDraw: function (chart) {
+            if (!isPct || !hasNeg) return;
+            var yScale = chart.scales && chart.scales.y;
+            var area = chart.chartArea;
+            if (!yScale || !area) return;
+            if (yScale.min >= 0 || yScale.max <= 0) return;
+            var yPx = yScale.getPixelForValue(0);
+            if (!isFinite(yPx) || yPx < area.top || yPx > area.bottom) return;
+            var c = chart.ctx;
+            c.save();
+            c.beginPath();
+            c.setLineDash([4, 4]);
+            c.strokeStyle = '#94a3b8';
+            c.lineWidth = 1.1;
+            c.moveTo(area.left, yPx);
+            c.lineTo(area.right, yPx);
+            c.stroke();
+            c.restore();
+          },
+        };
 
         state.charts.perfGrowth = new window.Chart(canvas.getContext('2d'), {
           type: 'line',
           data: {
             labels: labels,
-            datasets: [
-              {
-                label: 'Portfolio',
-                data: portVals,
-                borderColor: PALETTE.navy,
-                backgroundColor: PALETTE.navyFill,
-                fill: true,
-                tension: 0.15,
-                borderWidth: 2,
-                pointRadius: 0,
-                pointHoverRadius: 4,
-              },
-              {
-                label: 'S&P 500 TR',
-                data: spVals,
-                borderColor: PALETTE.slate,
-                backgroundColor: 'transparent',
-                fill: false,
-                tension: 0.15,
-                borderWidth: 1.8,
-                borderDash: [5, 4],
-                pointRadius: 0,
-                pointHoverRadius: 4,
-              },
-            ],
+            datasets: datasets,
           },
+          plugins: [zeroBaselinePlugin],
           options: {
             responsive: true,
             maintainAspectRatio: false,
@@ -2107,7 +2706,11 @@
                 callbacks: {
                   label: function (ctx) {
                     var v = ctx.parsed.y;
-                    return ctx.dataset.label + ': ' + (isPct ? v.toFixed(1) + '%' : fmtCurrency(v));
+                    if (v === null || v === undefined || !isFinite(v)) return ctx.dataset.label + ': —';
+                    if (isPct) {
+                      return ctx.dataset.label + ': ' + fmtSignedPctPoints(v, 1) + ' (' + fmtRebased100k(v) + ')';
+                    }
+                    return ctx.dataset.label + ': ' + fmtCurrency(v);
                   },
                 },
               },
@@ -2119,7 +2722,16 @@
                 ticks: {
                   font: { size: 11 },
                   color: '#64748b',
-                  callback: function (v) { return isPct ? v + '%' : fmtCurrency(v, true); },
+                  callback: function (v) {
+                    if (!isPct) return fmtCurrency(v, true);
+                    var num = Number(v);
+                    if (!isFinite(num)) return '';
+                    var abs = Math.abs(num);
+                    var text = (abs < 10 && Math.abs(num - Math.round(num)) > 0.01)
+                      ? num.toFixed(1)
+                      : String(Math.round(num));
+                    return (num > 0 ? '+' : '') + text + '%';
+                  },
                 },
               },
             },
@@ -2507,6 +3119,20 @@
           });
         }
 
+        // Performance cumulative return range buttons
+        var rBtns = document.querySelectorAll('[data-perf-range]');
+        for (var r = 0; r < rBtns.length; r++) {
+          rBtns[r].addEventListener('click', function (ev) {
+            state.perfRange = ev.currentTarget.getAttribute('data-perf-range');
+            for (var k = 0; k < rBtns.length; k++) {
+              var isAct = rBtns[k].getAttribute('data-perf-range') === state.perfRange;
+              rBtns[k].classList.toggle('active', isAct);
+              rBtns[k].setAttribute('aria-pressed', isAct ? 'true' : 'false');
+            }
+            if (state.data) renderGrowthChart(state.data.performance || {});
+          });
+        }
+
         // Performance growth mode toggle
         var gBtns = document.querySelectorAll('[data-growth-mode]');
         for (var g = 0; g < gBtns.length; g++) {
@@ -2515,7 +3141,7 @@
             for (var k = 0; k < gBtns.length; k++) {
               gBtns[k].classList.toggle('active', gBtns[k].getAttribute('data-growth-mode') === state.growthMode);
             }
-            if (state.data) renderGrowthChart((state.data.performance && state.data.performance.monthlySeries) || []);
+            if (state.data) renderGrowthChart(state.data.performance || {});
           });
         }
 
@@ -2536,8 +3162,9 @@
       }
 
       window.renderDashboard = onDataLoaded;
+      window.computeCumulativeReturnWindow = computeCumulativeReturnWindow;
 
-      var DEMO_PAYLOAD = {"meta":{"mode":"SNAPTRADE_SYNCED","asOf":"2026-12-25","staleAccounts":0,"syncedAccountCount":13,"warnings":[],"generatedAt":"2026-12-25T04:54:11.677Z","isDemo":true},"netWorth":{"hasExternalAccounts":true,"totalNetWorth":1940000,"investmentTotal":1400000,"investmentStocks":1033300,"investmentCash":366700,"cashPct":0.2619,"banking":32500,"realEstate":920000,"realEstateNetEquity":507500,"liabilities":412500,"changeSincePrev":23500,"changePctSincePrev":0.0123,"byTaxBucket":[{"label":"Taxable","value":561000,"pct":0.4007},{"label":"401k (incl. SDBA)","value":583700,"pct":0.4169},{"label":"Roth+HSA","value":255300,"pct":0.1824}],"byOwner":[{"label":"Partner A","value":1035000,"pct":0.5335},{"label":"Partner B","value":365000,"pct":0.1881},{"label":"Joint","value":540000,"pct":0.2784}],"history":[{"date":"2026-01-31","totalNetWorth":1718000,"investmentTotal":1210000,"investmentStocks":883300,"investmentCash":326700,"banking":26000,"realEstate":905000,"liabilities":423000,"cashPct":0.27,"externalFlow":14000},{"date":"2026-03-31","totalNetWorth":1756500,"investmentTotal":1244000,"investmentStocks":905600,"investmentCash":338400,"banking":28500,"realEstate":905000,"liabilities":421000,"cashPct":0.272,"externalFlow":16500},{"date":"2026-05-31","totalNetWorth":1798000,"investmentTotal":1280000,"investmentStocks":942000,"investmentCash":338000,"banking":27000,"realEstate":910000,"liabilities":419000,"cashPct":0.2641,"externalFlow":12000},{"date":"2026-07-31","totalNetWorth":1842500,"investmentTotal":1318000,"investmentStocks":972000,"investmentCash":346000,"banking":31500,"realEstate":910000,"liabilities":417000,"cashPct":0.2625,"externalFlow":15000},{"date":"2026-09-30","totalNetWorth":1881000,"investmentTotal":1350000,"investmentStocks":996000,"investmentCash":354000,"banking":31000,"realEstate":915000,"liabilities":415000,"cashPct":0.2622,"externalFlow":11500},{"date":"2026-11-30","totalNetWorth":1916500,"investmentTotal":1379000,"investmentStocks":1018000,"investmentCash":361000,"banking":31000,"realEstate":920000,"liabilities":413500,"cashPct":0.2618,"externalFlow":13000},{"date":"2026-12-25","totalNetWorth":1940000,"investmentTotal":1400000,"investmentStocks":1033300,"investmentCash":366700,"banking":32500,"realEstate":920000,"liabilities":412500,"cashPct":0.2619,"externalFlow":8500}],"latestStaleAccounts":0,"latestStaleAccountNames":[],"ytdSummary":null,"unrealizedPnL":null},"allocation":{"totalPortfolioValue":1400000,"holdings":[{"symbol":"VTI","displayName":"Vanguard Total Stock Market ETF","theme":"US Broad Market","assetClass":"ETF/Fund","isCash":false,"shares":1100,"price":295,"marketValue":324500,"costBasis":248000,"unrealizedPnL":76500,"weightPct":0.2318,"taxSplit":{"Taxable":324500},"ownerSplit":{"Partner A":324500},"accounts":[{"owner":"Partner A","taxBucket":"Taxable","institution":"Interactive Brokers","accountLabel":"Partner A Taxable IBKR","shares":1100,"price":295,"marketValue":324500,"costBasis":248000,"unrealizedPnL":76500,"weightPct":0.2318,"source":"snaptrade","taxBucketGroup":"Taxable"}],"unrealizedPnLPct":0.3085,"taxBuckets":["Taxable"],"owners":["Partner A"],"taxSplitSummary":"Taxable","sector":"US Broad Market","taxBucketGroups":["Taxable"]},{"symbol":"JPST","displayName":"JPMorgan Ultra-Short Income ETF","theme":"Cash","assetClass":"Cash/MMF","isCash":true,"shares":4500,"price":50,"marketValue":225000,"costBasis":225540,"unrealizedPnL":-540,"weightPct":0.1607,"taxSplit":{"SDBA":180000,"Roth":45000},"ownerSplit":{"Partner A":180000,"Partner B":45000},"accounts":[{"owner":"Partner A","taxBucket":"SDBA","institution":"Charles Schwab","accountLabel":"Partner A Schwab SDBA 401k","shares":3600,"price":50,"marketValue":180000,"costBasis":180360,"unrealizedPnL":-360,"weightPct":0.1286,"source":"snaptrade","taxBucketGroup":"401k (incl. SDBA)"},{"owner":"Partner B","taxBucket":"Roth","institution":"Charles Schwab","accountLabel":"Partner B Schwab Roth IRA","shares":900,"price":50,"marketValue":45000,"costBasis":45180,"unrealizedPnL":-180,"weightPct":0.0321,"source":"snaptrade","taxBucketGroup":"Roth+HSA"}],"unrealizedPnLPct":-0.0024,"taxBuckets":["Roth","SDBA"],"owners":["Partner A","Partner B"],"taxSplitSummary":"SDBA 80% · Roth 20%","sector":"Cash & Money Market","taxBucketGroups":["401k (incl. SDBA)","Roth+HSA"]},{"symbol":"BRK.B","displayName":"Berkshire Hathaway Inc. Class B","theme":"Berkshire","assetClass":"Equity","isCash":false,"shares":320,"price":465,"marketValue":148800,"costBasis":112000,"unrealizedPnL":36800,"weightPct":0.1063,"taxSplit":{"SDBA":148800},"ownerSplit":{"Partner A":148800},"accounts":[{"owner":"Partner A","taxBucket":"SDBA","institution":"Charles Schwab","accountLabel":"Partner A Schwab SDBA 401k","shares":320,"price":465,"marketValue":148800,"costBasis":112000,"unrealizedPnL":36800,"weightPct":0.1063,"source":"snaptrade","taxBucketGroup":"401k (incl. SDBA)"}],"unrealizedPnLPct":0.3286,"taxBuckets":["SDBA"],"owners":["Partner A"],"taxSplitSummary":"SDBA","sector":"Financials","taxBucketGroups":["401k (incl. SDBA)"]},{"symbol":"GOOG","displayName":"Alphabet Inc. Class C (Vested RSUs)","theme":"Alphabet","assetClass":"Equity","isCash":false,"shares":420,"price":285,"marketValue":119700,"costBasis":88200,"unrealizedPnL":31500,"weightPct":0.0855,"taxSplit":{"Taxable":119700},"ownerSplit":{"Partner A":119700},"accounts":[{"owner":"Partner A","taxBucket":"Taxable","institution":"Equity Plan","accountLabel":"Partner A Equity Plan (RSUs)","shares":420,"price":285,"marketValue":119700,"costBasis":88200,"unrealizedPnL":31500,"weightPct":0.0855,"source":"manual","taxBucketGroup":"Taxable"}],"unrealizedPnLPct":0.3571,"taxBuckets":["Taxable"],"owners":["Partner A"],"taxSplitSummary":"Taxable","sector":"Communication Services","taxBucketGroups":["Taxable"]},{"symbol":"MSFT","displayName":"Microsoft Corporation","theme":"Cloud & AI","assetClass":"Equity","isCash":false,"shares":220,"price":440,"marketValue":96800,"costBasis":72600,"unrealizedPnL":24200,"weightPct":0.0691,"taxSplit":{"Taxable":96800},"ownerSplit":{"Partner B":96800},"accounts":[{"owner":"Partner B","taxBucket":"Taxable","institution":"Interactive Brokers","accountLabel":"Partner B Taxable IBKR","shares":220,"price":440,"marketValue":96800,"costBasis":72600,"unrealizedPnL":24200,"weightPct":0.0691,"source":"snaptrade","taxBucketGroup":"Taxable"}],"unrealizedPnLPct":0.3333,"taxBuckets":["Taxable"],"owners":["Partner B"],"taxSplitSummary":"Taxable","sector":"Technology","taxBucketGroups":["Taxable"]},{"symbol":"PROSY","displayName":"Prosus N.V. ADR","theme":"Global Internet","assetClass":"Equity","isCash":false,"shares":12000,"price":7.5,"marketValue":90000,"costBasis":81600,"unrealizedPnL":8400,"weightPct":0.0643,"taxSplit":{"Roth":90000},"ownerSplit":{"Partner B":90000},"accounts":[{"owner":"Partner B","taxBucket":"Roth","institution":"Charles Schwab","accountLabel":"Partner B Schwab Roth IRA","shares":12000,"price":7.5,"marketValue":90000,"costBasis":81600,"unrealizedPnL":8400,"weightPct":0.0643,"source":"snaptrade","taxBucketGroup":"Roth+HSA"}],"unrealizedPnLPct":0.1029,"taxBuckets":["Roth"],"owners":["Partner B"],"taxSplitSummary":"Roth","sector":"Communication Services","taxBucketGroups":["Roth+HSA"]},{"symbol":"VFWSX","displayName":"Vanguard FTSE All-World ex-US Index Instl","theme":"International Equity","assetClass":"ETF/Fund","isCash":false,"shares":520,"price":150,"marketValue":78000,"costBasis":65000,"unrealizedPnL":13000,"weightPct":0.0557,"taxSplit":{"401k_PreTax":78000},"ownerSplit":{"Partner B":78000},"accounts":[{"owner":"Partner B","taxBucket":"401k_PreTax","institution":"Voya","accountLabel":"Partner B Voya 401k","shares":520,"price":150,"marketValue":78000,"costBasis":65000,"unrealizedPnL":13000,"weightPct":0.0557,"source":"manual","taxBucketGroup":"401k (incl. SDBA)"}],"unrealizedPnLPct":0.2,"taxBuckets":["401k_PreTax"],"owners":["Partner B"],"taxSplitSummary":"401k_PreTax","sector":"International Equity Fund","taxBucketGroups":["401k (incl. SDBA)"]},{"symbol":"PIMIX","displayName":"PIMCO Income Fund Institutional Class","theme":"Cash","assetClass":"Cash/MMF","isCash":true,"shares":7000,"price":10.5,"marketValue":73500,"costBasis":73150,"unrealizedPnL":350,"weightPct":0.0525,"taxSplit":{"401k_PreTax":73500},"ownerSplit":{"Partner A":73500},"accounts":[{"owner":"Partner A","taxBucket":"401k_PreTax","institution":"Vanguard","accountLabel":"Partner A Vanguard 401k","shares":7000,"price":10.5,"marketValue":73500,"costBasis":73150,"unrealizedPnL":350,"weightPct":0.0525,"source":"snaptrade","taxBucketGroup":"401k (incl. SDBA)"}],"unrealizedPnLPct":0.0048,"taxBuckets":["401k_PreTax"],"owners":["Partner A"],"taxSplitSummary":"401k_PreTax","sector":"Cash & Money Market","taxBucketGroups":["401k (incl. SDBA)"]},{"symbol":"CASH","displayName":"Cash & Settlement","theme":"Cash","assetClass":"Cash/MMF","isCash":true,"shares":68200,"price":1,"marketValue":68200,"costBasis":68200,"unrealizedPnL":0,"weightPct":0.0487,"taxSplit":{"SDBA":48200,"Taxable":20000},"ownerSplit":{"Partner A":68200},"accounts":[{"owner":"Partner A","taxBucket":"SDBA","institution":"Charles Schwab","accountLabel":"Partner A Schwab SDBA 401k","shares":48200,"price":1,"marketValue":48200,"costBasis":48200,"unrealizedPnL":0,"weightPct":0.0344,"source":"snaptrade","taxBucketGroup":"401k (incl. SDBA)"},{"owner":"Partner A","taxBucket":"Taxable","institution":"Interactive Brokers","accountLabel":"Partner A Taxable IBKR","shares":20000,"price":1,"marketValue":20000,"costBasis":20000,"unrealizedPnL":0,"weightPct":0.0143,"source":"snaptrade","taxBucketGroup":"Taxable"}],"unrealizedPnLPct":0,"taxBuckets":["SDBA","Taxable"],"owners":["Partner A"],"taxSplitSummary":"SDBA 71% · Taxable 29%","sector":"Cash & Money Market","taxBucketGroups":["401k (incl. SDBA)","Taxable"]},{"symbol":"GOOGL","displayName":"Alphabet Inc. Class A","theme":"Alphabet","assetClass":"Equity","isCash":false,"shares":210,"price":290,"marketValue":60900,"costBasis":44100,"unrealizedPnL":16800,"weightPct":0.0435,"taxSplit":{"Roth":60900},"ownerSplit":{"Partner A":60900},"accounts":[{"owner":"Partner A","taxBucket":"Roth","institution":"Interactive Brokers","accountLabel":"Partner A Roth IBKR","shares":210,"price":290,"marketValue":60900,"costBasis":44100,"unrealizedPnL":16800,"weightPct":0.0435,"source":"snaptrade","taxBucketGroup":"Roth+HSA"}],"unrealizedPnLPct":0.381,"taxBuckets":["Roth"],"owners":["Partner A"],"taxSplitSummary":"Roth","sector":"Communication Services","taxBucketGroups":["Roth+HSA"]},{"symbol":"VEMIX","displayName":"Vanguard Emerging Markets Stock Index Instl","theme":"Emerging Markets","assetClass":"ETF/Fund","isCash":false,"shares":1800,"price":33,"marketValue":59400,"costBasis":51000,"unrealizedPnL":8400,"weightPct":0.0424,"taxSplit":{"HSA":59400},"ownerSplit":{"Partner A":59400},"accounts":[{"owner":"Partner A","taxBucket":"HSA","institution":"HealthEquity","accountLabel":"HealthEquity HSA","shares":1800,"price":33,"marketValue":59400,"costBasis":51000,"unrealizedPnL":8400,"weightPct":0.0424,"source":"manual","taxBucketGroup":"Roth+HSA"}],"unrealizedPnLPct":0.1647,"taxBuckets":["HSA"],"owners":["Partner A"],"taxSplitSummary":"HSA","sector":"Emerging Markets ETF/Fund","taxBucketGroups":["Roth+HSA"]},{"symbol":"GETGX","displayName":"Victory Sycamore Established Value Fund","theme":"US Mid-Cap Value","assetClass":"ETF/Fund","isCash":false,"shares":750,"price":40,"marketValue":30000,"costBasis":26250,"unrealizedPnL":3750,"weightPct":0.0214,"taxSplit":{"401k_PreTax":30000},"ownerSplit":{"Partner B":30000},"accounts":[{"owner":"Partner B","taxBucket":"401k_PreTax","institution":"ADP","accountLabel":"Partner B ADP 401k","shares":750,"price":40,"marketValue":30000,"costBasis":26250,"unrealizedPnL":3750,"weightPct":0.0214,"source":"manual","taxBucketGroup":"401k (incl. SDBA)"}],"unrealizedPnLPct":0.1429,"taxBuckets":["401k_PreTax"],"owners":["Partner B"],"taxSplitSummary":"401k_PreTax","sector":"US Mid-Cap Value Fund","taxBucketGroups":["401k (incl. SDBA)"]},{"symbol":"PONAX","displayName":"PIMCO Income Fund - Class A","theme":"Fixed Income","assetClass":"Fixed Income","isCash":false,"shares":2400,"price":10.5,"marketValue":25200,"costBasis":24960,"unrealizedPnL":240,"weightPct":0.018,"taxSplit":{"401k_PreTax":25200},"ownerSplit":{"Partner B":25200},"accounts":[{"owner":"Partner B","taxBucket":"401k_PreTax","institution":"ADP","accountLabel":"Partner B ADP 401k","shares":2400,"price":10.5,"marketValue":25200,"costBasis":24960,"unrealizedPnL":240,"weightPct":0.018,"source":"manual","taxBucketGroup":"401k (incl. SDBA)"}],"unrealizedPnLPct":0.0096,"taxBuckets":["401k_PreTax"],"owners":["Partner B"],"taxSplitSummary":"401k_PreTax","sector":"Fixed Income","taxBucketGroups":["401k (incl. SDBA)"]}],"accountRows":[{"symbol":"VTI","displayName":"Vanguard Total Stock Market ETF","theme":"US Broad Market","assetClass":"ETF/Fund","isCash":false,"owner":"Partner A","taxBucket":"Taxable","institution":"Interactive Brokers","accountLabel":"Partner A Taxable IBKR","shares":1100,"price":295,"marketValue":324500,"costBasis":248000,"unrealizedPnL":76500,"unrealizedPnLPct":0.3085,"weightPct":0.2318,"source":"snaptrade","sector":"US Broad Market","taxBucketGroup":"Taxable"},{"symbol":"JPST","displayName":"JPMorgan Ultra-Short Income ETF","theme":"Cash","assetClass":"Cash/MMF","isCash":true,"owner":"Partner A","taxBucket":"SDBA","institution":"Charles Schwab","accountLabel":"Partner A Schwab SDBA 401k","shares":3600,"price":50,"marketValue":180000,"costBasis":180360,"unrealizedPnL":-360,"unrealizedPnLPct":-0.002,"weightPct":0.1286,"source":"snaptrade","sector":"Cash & Money Market","taxBucketGroup":"401k (incl. SDBA)"},{"symbol":"BRK.B","displayName":"Berkshire Hathaway Inc. Class B","theme":"Berkshire","assetClass":"Equity","isCash":false,"owner":"Partner A","taxBucket":"SDBA","institution":"Charles Schwab","accountLabel":"Partner A Schwab SDBA 401k","shares":320,"price":465,"marketValue":148800,"costBasis":112000,"unrealizedPnL":36800,"unrealizedPnLPct":0.3286,"weightPct":0.1063,"source":"snaptrade","sector":"Financials","taxBucketGroup":"401k (incl. SDBA)"},{"symbol":"GOOG","displayName":"Alphabet Inc. Class C (Vested RSUs)","theme":"Alphabet","assetClass":"Equity","isCash":false,"owner":"Partner A","taxBucket":"Taxable","institution":"Equity Plan","accountLabel":"Partner A Equity Plan (RSUs)","shares":420,"price":285,"marketValue":119700,"costBasis":88200,"unrealizedPnL":31500,"unrealizedPnLPct":0.3571,"weightPct":0.0855,"source":"manual","sector":"Communication Services","taxBucketGroup":"Taxable"},{"symbol":"MSFT","displayName":"Microsoft Corporation","theme":"Cloud & AI","assetClass":"Equity","isCash":false,"owner":"Partner B","taxBucket":"Taxable","institution":"Interactive Brokers","accountLabel":"Partner B Taxable IBKR","shares":220,"price":440,"marketValue":96800,"costBasis":72600,"unrealizedPnL":24200,"unrealizedPnLPct":0.3333,"weightPct":0.0691,"source":"snaptrade","sector":"Technology","taxBucketGroup":"Taxable"},{"symbol":"PROSY","displayName":"Prosus N.V. ADR","theme":"Global Internet","assetClass":"Equity","isCash":false,"owner":"Partner B","taxBucket":"Roth","institution":"Charles Schwab","accountLabel":"Partner B Schwab Roth IRA","shares":12000,"price":7.5,"marketValue":90000,"costBasis":81600,"unrealizedPnL":8400,"unrealizedPnLPct":0.1029,"weightPct":0.0643,"source":"snaptrade","sector":"Communication Services","taxBucketGroup":"Roth+HSA"},{"symbol":"VFWSX","displayName":"Vanguard FTSE All-World ex-US Index Instl","theme":"International Equity","assetClass":"ETF/Fund","isCash":false,"owner":"Partner B","taxBucket":"401k_PreTax","institution":"Voya","accountLabel":"Partner B Voya 401k","shares":520,"price":150,"marketValue":78000,"costBasis":65000,"unrealizedPnL":13000,"unrealizedPnLPct":0.2,"weightPct":0.0557,"source":"manual","sector":"International Equity Fund","taxBucketGroup":"401k (incl. SDBA)"},{"symbol":"PIMIX","displayName":"PIMCO Income Fund Institutional Class","theme":"Cash","assetClass":"Cash/MMF","isCash":true,"owner":"Partner A","taxBucket":"401k_PreTax","institution":"Vanguard","accountLabel":"Partner A Vanguard 401k","shares":7000,"price":10.5,"marketValue":73500,"costBasis":73150,"unrealizedPnL":350,"unrealizedPnLPct":0.0048,"weightPct":0.0525,"source":"snaptrade","sector":"Cash & Money Market","taxBucketGroup":"401k (incl. SDBA)"},{"symbol":"GOOGL","displayName":"Alphabet Inc. Class A","theme":"Alphabet","assetClass":"Equity","isCash":false,"owner":"Partner A","taxBucket":"Roth","institution":"Interactive Brokers","accountLabel":"Partner A Roth IBKR","shares":210,"price":290,"marketValue":60900,"costBasis":44100,"unrealizedPnL":16800,"unrealizedPnLPct":0.381,"weightPct":0.0435,"source":"snaptrade","sector":"Communication Services","taxBucketGroup":"Roth+HSA"},{"symbol":"VEMIX","displayName":"Vanguard Emerging Markets Stock Index Instl","theme":"Emerging Markets","assetClass":"ETF/Fund","isCash":false,"owner":"Partner A","taxBucket":"HSA","institution":"HealthEquity","accountLabel":"HealthEquity HSA","shares":1800,"price":33,"marketValue":59400,"costBasis":51000,"unrealizedPnL":8400,"unrealizedPnLPct":0.1647,"weightPct":0.0424,"source":"manual","sector":"Emerging Markets ETF/Fund","taxBucketGroup":"Roth+HSA"},{"symbol":"CASH","displayName":"Cash & Settlement","theme":"Cash","assetClass":"Cash/MMF","isCash":true,"owner":"Partner A","taxBucket":"SDBA","institution":"Charles Schwab","accountLabel":"Partner A Schwab SDBA 401k","shares":48200,"price":1,"marketValue":48200,"costBasis":48200,"unrealizedPnL":0,"unrealizedPnLPct":0,"weightPct":0.0344,"source":"snaptrade","sector":"Cash & Money Market","taxBucketGroup":"401k (incl. SDBA)"},{"symbol":"JPST","displayName":"JPMorgan Ultra-Short Income ETF","theme":"Cash","assetClass":"Cash/MMF","isCash":true,"owner":"Partner B","taxBucket":"Roth","institution":"Charles Schwab","accountLabel":"Partner B Schwab Roth IRA","shares":900,"price":50,"marketValue":45000,"costBasis":45180,"unrealizedPnL":-180,"unrealizedPnLPct":-0.004,"weightPct":0.0321,"source":"snaptrade","sector":"Cash & Money Market","taxBucketGroup":"Roth+HSA"},{"symbol":"GETGX","displayName":"Victory Sycamore Established Value Fund","theme":"US Mid-Cap Value","assetClass":"ETF/Fund","isCash":false,"owner":"Partner B","taxBucket":"401k_PreTax","institution":"ADP","accountLabel":"Partner B ADP 401k","shares":750,"price":40,"marketValue":30000,"costBasis":26250,"unrealizedPnL":3750,"unrealizedPnLPct":0.1429,"weightPct":0.0214,"source":"manual","sector":"US Mid-Cap Value Fund","taxBucketGroup":"401k (incl. SDBA)"},{"symbol":"PONAX","displayName":"PIMCO Income Fund - Class A","theme":"Fixed Income","assetClass":"Fixed Income","isCash":false,"owner":"Partner B","taxBucket":"401k_PreTax","institution":"ADP","accountLabel":"Partner B ADP 401k","shares":2400,"price":10.5,"marketValue":25200,"costBasis":24960,"unrealizedPnL":240,"unrealizedPnLPct":0.0096,"weightPct":0.018,"source":"manual","sector":"Fixed Income","taxBucketGroup":"401k (incl. SDBA)"},{"symbol":"CASH","displayName":"Cash & Settlement","theme":"Cash","assetClass":"Cash/MMF","isCash":true,"owner":"Partner A","taxBucket":"Taxable","institution":"Interactive Brokers","accountLabel":"Partner A Taxable IBKR","shares":20000,"price":1,"marketValue":20000,"costBasis":20000,"unrealizedPnL":0,"unrealizedPnLPct":0,"weightPct":0.0143,"source":"snaptrade","sector":"Cash & Money Market","taxBucketGroup":"Taxable"}],"byTheme":[{"theme":"Cash","marketValue":366700,"costBasis":366890,"unrealizedPnL":-190,"weightPct":0.2619,"tickers":["JPST","PIMIX","CASH"],"isCash":true},{"theme":"US Broad Market","marketValue":324500,"costBasis":248000,"unrealizedPnL":76500,"weightPct":0.2318,"tickers":["VTI"],"isCash":false},{"theme":"Alphabet","marketValue":180600,"costBasis":132300,"unrealizedPnL":48300,"weightPct":0.129,"tickers":["GOOG","GOOGL"],"isCash":false},{"theme":"Berkshire","marketValue":148800,"costBasis":112000,"unrealizedPnL":36800,"weightPct":0.1063,"tickers":["BRK.B"],"isCash":false},{"theme":"Cloud & AI","marketValue":96800,"costBasis":72600,"unrealizedPnL":24200,"weightPct":0.0691,"tickers":["MSFT"],"isCash":false},{"theme":"Global Internet","marketValue":90000,"costBasis":81600,"unrealizedPnL":8400,"weightPct":0.0643,"tickers":["PROSY"],"isCash":false},{"theme":"International Equity","marketValue":78000,"costBasis":65000,"unrealizedPnL":13000,"weightPct":0.0557,"tickers":["VFWSX"],"isCash":false},{"theme":"Emerging Markets","marketValue":59400,"costBasis":51000,"unrealizedPnL":8400,"weightPct":0.0424,"tickers":["VEMIX"],"isCash":false},{"theme":"US Mid-Cap Value","marketValue":30000,"costBasis":26250,"unrealizedPnL":3750,"weightPct":0.0214,"tickers":["GETGX"],"isCash":false},{"theme":"Fixed Income","marketValue":25200,"costBasis":24960,"unrealizedPnL":240,"weightPct":0.018,"tickers":["PONAX"],"isCash":false}],"byAssetClass":[{"assetClass":"Equity","marketValue":516200,"weightPct":0.3687,"count":5},{"assetClass":"ETF/Fund","marketValue":491900,"weightPct":0.3514,"count":4},{"assetClass":"Cash/MMF","marketValue":366700,"weightPct":0.2619,"count":3},{"assetClass":"Fixed Income","marketValue":25200,"weightPct":0.018,"count":1}],"topConcentration":{"holdingCount":13,"nonCashCount":10,"themeCount":9,"top1Symbol":"VTI","top1Pct":0.2318,"top5Pct":0.557,"top10Pct":0.738,"topTheme":"US Broad Market","topThemePct":0.2318},"cashPct":0.2619,"accountCount":10,"bySector":[{"sector":"Cash & Money Market","marketValue":366700,"costBasis":366890,"unrealizedPnL":-190,"weightPct":0.2619,"tickers":["JPST","PIMIX","CASH"],"isCash":true},{"sector":"US Broad Market","marketValue":324500,"costBasis":248000,"unrealizedPnL":76500,"weightPct":0.2318,"tickers":["VTI"],"isCash":false},{"sector":"Communication Services","marketValue":270600,"costBasis":213900,"unrealizedPnL":56700,"weightPct":0.1933,"tickers":["GOOG","PROSY","GOOGL"],"isCash":false},{"sector":"Financials","marketValue":148800,"costBasis":112000,"unrealizedPnL":36800,"weightPct":0.1063,"tickers":["BRK.B"],"isCash":false},{"sector":"Technology","marketValue":96800,"costBasis":72600,"unrealizedPnL":24200,"weightPct":0.0691,"tickers":["MSFT"],"isCash":false},{"sector":"International Equity Fund","marketValue":78000,"costBasis":65000,"unrealizedPnL":13000,"weightPct":0.0557,"tickers":["VFWSX"],"isCash":false},{"sector":"Emerging Markets ETF/Fund","marketValue":59400,"costBasis":51000,"unrealizedPnL":8400,"weightPct":0.0424,"tickers":["VEMIX"],"isCash":false},{"sector":"US Mid-Cap Value Fund","marketValue":30000,"costBasis":26250,"unrealizedPnL":3750,"weightPct":0.0214,"tickers":["GETGX"],"isCash":false},{"sector":"Fixed Income","marketValue":25200,"costBasis":24960,"unrealizedPnL":240,"weightPct":0.018,"tickers":["PONAX"],"isCash":false}]},"performance":{"kpis":{"personalIrr":0.1365,"sp500TrBenchmark":0.142,"annualizedAlpha":-0.0055,"portfolioTwr":0.141,"equityOnlyTwr":0.178,"avgCashAllocation":0.245,"kaplanSchoarPme":0.942,"verdict":"CLOSE TO S&P 500","asOf":"2026-12-25","subtitles":{"personalIrr":"","sp500TrBenchmark":"","annualizedAlpha":"","portfolioTwr":"","equityOnlyTwr":"","avgCashAllocation":"","kaplanSchoarPme":"","verdict":"","asOf":""}},"annual":[{"year":"2009","twr":0.245,"irr":0.258,"sp500Tr":0.265,"alpha":-0.007},{"year":"2010","twr":0.168,"irr":0.165,"sp500Tr":0.151,"alpha":0.014},{"year":"2011","twr":0.042,"irr":0.04,"sp500Tr":0.021,"alpha":0.019},{"year":"2012","twr":0.184,"irr":0.181,"sp500Tr":0.16,"alpha":0.021},{"year":"2013","twr":0.275,"irr":0.271,"sp500Tr":0.324,"alpha":-0.053},{"year":"2014","twr":0.132,"irr":0.13,"sp500Tr":0.137,"alpha":-0.007},{"year":"2015","twr":0.025,"irr":0.023,"sp500Tr":0.014,"alpha":0.009},{"year":"2016","twr":0.138,"irr":0.136,"sp500Tr":0.12,"alpha":0.016},{"year":"2017","twr":0.192,"irr":0.19,"sp500Tr":0.218,"alpha":-0.028},{"year":"2018","twr":-0.028,"irr":-0.026,"sp500Tr":-0.044,"alpha":0.018},{"year":"2019","twr":0.262,"irr":0.259,"sp500Tr":0.315,"alpha":-0.056},{"year":"2020","twr":0.165,"irr":0.172,"sp500Tr":0.184,"alpha":-0.012},{"year":"2021","twr":0.215,"irr":0.21,"sp500Tr":0.287,"alpha":-0.077},{"year":"2022","twr":-0.122,"irr":-0.118,"sp500Tr":-0.181,"alpha":0.063},{"year":"2023","twr":0.228,"irr":0.224,"sp500Tr":0.263,"alpha":-0.039},{"year":"2024","twr":0.196,"irr":0.193,"sp500Tr":0.25,"alpha":-0.057},{"year":"2025","twr":0.212,"irr":0.208,"sp500Tr":0.179,"alpha":0.029},{"year":"2026 YTD","twr":0.124,"irr":0.121,"sp500Tr":0.098,"alpha":0.023}],"trailing":[{"period":"YTD","twr":0.124,"irr":0.121,"sp500Tr":0.098,"alpha":0.023},{"period":"1-Year","twr":0.124,"irr":0.121,"sp500Tr":0.098,"alpha":0.023},{"period":"3-Year (Ann.)","twr":0.178,"irr":0.175,"sp500Tr":0.172,"alpha":0.003},{"period":"5-Year (Ann.)","twr":0.118,"irr":0.121,"sp500Tr":0.128,"alpha":-0.007},{"period":"10-Year (Ann.)","twr":0.132,"irr":0.13,"sp500Tr":0.144,"alpha":-0.014},{"period":"2009–2018 (Ann.)","twr":0.139,"irr":0.134,"sp500Tr":0.136,"alpha":-0.002},{"period":"2019–Now (Ann.)","twr":0.144,"irr":0.139,"sp500Tr":0.149,"alpha":-0.01},{"period":"Since 2009 (Ann.)","twr":0.141,"irr":0.1365,"sp500Tr":0.142,"alpha":-0.0055}],"fiveYear":[{"period":"2010–2014","twr":0.159,"irr":0.156,"sp500Tr":0.154,"alpha":0.002,"cumPortfolio":1.091,"cumSp500Tr":1.046,"verdict":"BEAT S&P 500","status":"Full 5 Years"},{"period":"2015–2019","twr":0.113,"irr":0.112,"sp500Tr":0.118,"alpha":-0.006,"cumPortfolio":0.708,"cumSp500Tr":0.746,"verdict":"TRAILED S&P 500","status":"Full 5 Years"},{"period":"2020–2024","twr":0.128,"irr":0.13,"sp500Tr":0.146,"alpha":-0.016,"cumPortfolio":0.826,"cumSp500Tr":0.976,"verdict":"TRAILED S&P 500","status":"Full 5 Years"},{"period":"2025–2029 (In Prog.)","twr":0.167,"irr":0.164,"sp500Tr":0.138,"alpha":0.026,"cumPortfolio":0.362,"cumSp500Tr":0.295,"verdict":"BEAT S&P 500","status":"Thru 2026-12-25"}],"monthlySeries":[{"date":"2009-01-30","portfolioValue":15207,"spCfValue":15682,"portfolioCumPct":0.0184,"spCumPct":0.0198,"cashPct":0.2318,"netExtCf":0},{"date":"2009-02-28","portfolioValue":16491,"spCfValue":17027,"portfolioCumPct":0.0372,"spCumPct":0.04,"cashPct":0.2426,"netExtCf":0},{"date":"2009-03-30","portfolioValue":17799,"spCfValue":18398,"portfolioCumPct":0.0563,"spCumPct":0.0605,"cashPct":0.2513,"netExtCf":0},{"date":"2009-04-30","portfolioValue":19131,"spCfValue":19796,"portfolioCumPct":0.0758,"spCumPct":0.0815,"cashPct":0.2573,"netExtCf":0},{"date":"2009-05-30","portfolioValue":20488,"spCfValue":21222,"portfolioCumPct":0.0956,"spCumPct":0.1029,"cashPct":0.2599,"netExtCf":0},{"date":"2009-06-30","portfolioValue":21869,"spCfValue":22675,"portfolioCumPct":0.1158,"spCumPct":0.1247,"cashPct":0.259,"netExtCf":0},{"date":"2009-07-30","portfolioValue":23276,"spCfValue":24158,"portfolioCumPct":0.1364,"spCumPct":0.147,"cashPct":0.2545,"netExtCf":0},{"date":"2009-08-30","portfolioValue":24709,"spCfValue":25670,"portfolioCumPct":0.1573,"spCumPct":0.1697,"cashPct":0.247,"netExtCf":0},{"date":"2009-09-30","portfolioValue":26169,"spCfValue":27213,"portfolioCumPct":0.1786,"spCumPct":0.1928,"cashPct":0.2371,"netExtCf":0},{"date":"2009-10-30","portfolioValue":27655,"spCfValue":28785,"portfolioCumPct":0.2003,"spCumPct":0.2164,"cashPct":0.2256,"netExtCf":0},{"date":"2009-11-30","portfolioValue":29169,"spCfValue":30389,"portfolioCumPct":0.2225,"spCumPct":0.2405,"cashPct":0.2137,"netExtCf":0},{"date":"2009-12-30","portfolioValue":30711,"spCfValue":32024,"portfolioCumPct":0.245,"spCumPct":0.265,"cashPct":0.2023,"netExtCf":0},{"date":"2010-01-30","portfolioValue":32115,"spCfValue":33436,"portfolioCumPct":0.2612,"spCumPct":0.2799,"cashPct":0.2537,"netExtCf":0},{"date":"2010-02-28","portfolioValue":33537,"spCfValue":34864,"portfolioCumPct":0.2776,"spCumPct":0.295,"cashPct":0.2585,"netExtCf":0},{"date":"2010-03-30","portfolioValue":34978,"spCfValue":36309,"portfolioCumPct":0.2943,"spCumPct":0.3103,"cashPct":0.26,"netExtCf":0},{"date":"2010-04-30","portfolioValue":36437,"spCfValue":37772,"portfolioCumPct":0.3111,"spCumPct":0.3257,"cashPct":0.2579,"netExtCf":0},{"date":"2010-05-30","portfolioValue":37916,"spCfValue":39251,"portfolioCumPct":0.3282,"spCumPct":0.3413,"cashPct":0.2523,"netExtCf":0},{"date":"2010-06-30","portfolioValue":39414,"spCfValue":40748,"portfolioCumPct":0.3455,"spCumPct":0.3572,"cashPct":0.2439,"netExtCf":0},{"date":"2010-07-30","portfolioValue":40932,"spCfValue":42262,"portfolioCumPct":0.363,"spCumPct":0.3731,"cashPct":0.2334,"netExtCf":0},{"date":"2010-08-30","portfolioValue":42469,"spCfValue":43795,"portfolioCumPct":0.3808,"spCumPct":0.3893,"cashPct":0.2217,"netExtCf":0},{"date":"2010-09-30","portfolioValue":44026,"spCfValue":45345,"portfolioCumPct":0.3988,"spCumPct":0.4057,"cashPct":0.2098,"netExtCf":0},{"date":"2010-10-30","portfolioValue":45603,"spCfValue":46914,"portfolioCumPct":0.417,"spCumPct":0.4223,"cashPct":0.1988,"netExtCf":0},{"date":"2010-11-30","portfolioValue":47202,"spCfValue":48501,"portfolioCumPct":0.4355,"spCumPct":0.4391,"cashPct":0.1897,"netExtCf":0},{"date":"2010-12-30","portfolioValue":48820,"spCfValue":50107,"portfolioCumPct":0.4542,"spCumPct":0.456,"cashPct":0.1834,"netExtCf":0},{"date":"2011-01-30","portfolioValue":49992,"spCfValue":51228,"portfolioCumPct":0.4592,"spCumPct":0.4585,"cashPct":0.2597,"netExtCf":0},{"date":"2011-02-28","portfolioValue":51168,"spCfValue":52351,"portfolioCumPct":0.4642,"spCumPct":0.4611,"cashPct":0.2564,"netExtCf":0},{"date":"2011-03-30","portfolioValue":52348,"spCfValue":53476,"portfolioCumPct":0.4692,"spCumPct":0.4636,"cashPct":0.2498,"netExtCf":0},{"date":"2011-04-30","portfolioValue":53532,"spCfValue":54603,"portfolioCumPct":0.4742,"spCumPct":0.4661,"cashPct":0.2406,"netExtCf":0},{"date":"2011-05-30","portfolioValue":54720,"spCfValue":55732,"portfolioCumPct":0.4793,"spCumPct":0.4687,"cashPct":0.2296,"netExtCf":0},{"date":"2011-06-30","portfolioValue":55912,"spCfValue":56862,"portfolioCumPct":0.4844,"spCumPct":0.4712,"cashPct":0.2177,"netExtCf":0},{"date":"2011-07-30","portfolioValue":57108,"spCfValue":57995,"portfolioCumPct":0.4895,"spCumPct":0.4738,"cashPct":0.206,"netExtCf":0},{"date":"2011-08-30","portfolioValue":58308,"spCfValue":59130,"portfolioCumPct":0.4946,"spCumPct":0.4763,"cashPct":0.1955,"netExtCf":0},{"date":"2011-09-30","portfolioValue":59512,"spCfValue":60267,"portfolioCumPct":0.4997,"spCumPct":0.4789,"cashPct":0.1873,"netExtCf":0},{"date":"2011-10-30","portfolioValue":60721,"spCfValue":61405,"portfolioCumPct":0.5049,"spCumPct":0.4815,"cashPct":0.1819,"netExtCf":0},{"date":"2011-11-30","portfolioValue":61934,"spCfValue":62546,"portfolioCumPct":0.51,"spCumPct":0.484,"cashPct":0.18,"netExtCf":0},{"date":"2011-12-30","portfolioValue":63150,"spCfValue":63689,"portfolioCumPct":0.5152,"spCumPct":0.4866,"cashPct":0.1816,"netExtCf":0},{"date":"2012-01-30","portfolioValue":65049,"spCfValue":65516,"portfolioCumPct":0.5367,"spCumPct":0.5051,"cashPct":0.247,"netExtCf":0},{"date":"2012-02-28","portfolioValue":66976,"spCfValue":67365,"portfolioCumPct":0.5585,"spCumPct":0.5238,"cashPct":0.2371,"netExtCf":0},{"date":"2012-03-30","portfolioValue":68929,"spCfValue":69238,"portfolioCumPct":0.5806,"spCumPct":0.5428,"cashPct":0.2256,"netExtCf":0},{"date":"2012-04-30","portfolioValue":70910,"spCfValue":71134,"portfolioCumPct":0.603,"spCumPct":0.562,"cashPct":0.2137,"netExtCf":0},{"date":"2012-05-30","portfolioValue":72919,"spCfValue":73053,"portfolioCumPct":0.6257,"spCumPct":0.5814,"cashPct":0.2023,"netExtCf":0},{"date":"2012-06-30","portfolioValue":74957,"spCfValue":74996,"portfolioCumPct":0.6488,"spCumPct":0.6011,"cashPct":0.1925,"netExtCf":0},{"date":"2012-07-30","portfolioValue":77023,"spCfValue":76964,"portfolioCumPct":0.6721,"spCumPct":0.621,"cashPct":0.1851,"netExtCf":0},{"date":"2012-08-30","portfolioValue":79119,"spCfValue":78956,"portfolioCumPct":0.6958,"spCumPct":0.6412,"cashPct":0.1809,"netExtCf":0},{"date":"2012-09-30","portfolioValue":81245,"spCfValue":80973,"portfolioCumPct":0.7199,"spCumPct":0.6616,"cashPct":0.1802,"netExtCf":0},{"date":"2012-10-30","portfolioValue":83400,"spCfValue":83014,"portfolioCumPct":0.7442,"spCumPct":0.6823,"cashPct":0.183,"netExtCf":0},{"date":"2012-11-30","portfolioValue":85587,"spCfValue":85082,"portfolioCumPct":0.769,"spCumPct":0.7032,"cashPct":0.1891,"netExtCf":0},{"date":"2012-12-30","portfolioValue":87803,"spCfValue":87175,"portfolioCumPct":0.794,"spCumPct":0.7244,"cashPct":0.198,"netExtCf":0},{"date":"2013-01-30","portfolioValue":90604,"spCfValue":90272,"portfolioCumPct":0.8307,"spCumPct":0.7653,"cashPct":0.2217,"netExtCf":0},{"date":"2013-02-28","portfolioValue":93461,"spCfValue":93443,"portfolioCumPct":0.8682,"spCumPct":0.807,"cashPct":0.2098,"netExtCf":0},{"date":"2013-03-30","portfolioValue":96376,"spCfValue":96688,"portfolioCumPct":0.9064,"spCumPct":0.8498,"cashPct":0.1988,"netExtCf":0},{"date":"2013-04-30","portfolioValue":99351,"spCfValue":100010,"portfolioCumPct":0.9454,"spCumPct":0.8936,"cashPct":0.1897,"netExtCf":0},{"date":"2013-05-30","portfolioValue":102387,"spCfValue":103411,"portfolioCumPct":0.9852,"spCumPct":0.9384,"cashPct":0.1834,"netExtCf":0},{"date":"2013-06-30","portfolioValue":105485,"spCfValue":106892,"portfolioCumPct":1.0258,"spCumPct":0.9842,"cashPct":0.1803,"netExtCf":0},{"date":"2013-07-30","portfolioValue":108647,"spCfValue":110456,"portfolioCumPct":1.0672,"spCumPct":1.0312,"cashPct":0.1807,"netExtCf":0},{"date":"2013-08-30","portfolioValue":111873,"spCfValue":114104,"portfolioCumPct":1.1095,"spCumPct":1.0793,"cashPct":0.1847,"netExtCf":0},{"date":"2013-09-30","portfolioValue":115165,"spCfValue":117838,"portfolioCumPct":1.1526,"spCumPct":1.1285,"cashPct":0.1918,"netExtCf":0},{"date":"2013-10-30","portfolioValue":118524,"spCfValue":121661,"portfolioCumPct":1.1966,"spCumPct":1.1788,"cashPct":0.2014,"netExtCf":0},{"date":"2013-11-30","portfolioValue":121953,"spCfValue":125574,"portfolioCumPct":1.2416,"spCumPct":1.2304,"cashPct":0.2127,"netExtCf":0},{"date":"2013-12-30","portfolioValue":125451,"spCfValue":129580,"portfolioCumPct":1.2874,"spCumPct":1.2832,"cashPct":0.2247,"netExtCf":0},{"date":"2014-01-30","portfolioValue":127758,"spCfValue":132008,"portfolioCumPct":1.3112,"spCumPct":1.3077,"cashPct":0.1955,"netExtCf":0},{"date":"2014-02-28","portfolioValue":130089,"spCfValue":134462,"portfolioCumPct":1.3352,"spCumPct":1.3326,"cashPct":0.1873,"netExtCf":0},{"date":"2014-03-30","portfolioValue":132444,"spCfValue":136943,"portfolioCumPct":1.3594,"spCumPct":1.3576,"cashPct":0.1819,"netExtCf":0},{"date":"2014-04-30","portfolioValue":134823,"spCfValue":139450,"portfolioCumPct":1.3839,"spCumPct":1.383,"cashPct":0.18,"netExtCf":0},{"date":"2014-05-30","portfolioValue":137228,"spCfValue":141984,"portfolioCumPct":1.4087,"spCumPct":1.4086,"cashPct":0.1816,"netExtCf":0},{"date":"2014-06-30","portfolioValue":139657,"spCfValue":144546,"portfolioCumPct":1.4337,"spCumPct":1.4345,"cashPct":0.1867,"netExtCf":0},{"date":"2014-07-30","portfolioValue":142112,"spCfValue":147135,"portfolioCumPct":1.459,"spCumPct":1.4607,"cashPct":0.1947,"netExtCf":0},{"date":"2014-08-30","portfolioValue":144592,"spCfValue":149752,"portfolioCumPct":1.4845,"spCumPct":1.4872,"cashPct":0.205,"netExtCf":0},{"date":"2014-09-30","portfolioValue":147097,"spCfValue":152397,"portfolioCumPct":1.5103,"spCumPct":1.514,"cashPct":0.2167,"netExtCf":0},{"date":"2014-10-30","portfolioValue":149629,"spCfValue":155070,"portfolioCumPct":1.5364,"spCumPct":1.541,"cashPct":0.2286,"netExtCf":0},{"date":"2014-11-30","portfolioValue":152187,"spCfValue":157772,"portfolioCumPct":1.5627,"spCumPct":1.5683,"cashPct":0.2398,"netExtCf":0},{"date":"2014-12-30","portfolioValue":154772,"spCfValue":160504,"portfolioCumPct":1.5893,"spCumPct":1.596,"cashPct":0.2492,"netExtCf":0},{"date":"2015-01-30","portfolioValue":156875,"spCfValue":162529,"portfolioCumPct":1.5947,"spCumPct":1.599,"cashPct":0.1809,"netExtCf":0},{"date":"2015-02-28","portfolioValue":158984,"spCfValue":164556,"portfolioCumPct":1.6,"spCumPct":1.602,"cashPct":0.1802,"netExtCf":0},{"date":"2015-03-30","portfolioValue":161096,"spCfValue":166585,"portfolioCumPct":1.6054,"spCumPct":1.605,"cashPct":0.183,"netExtCf":0},{"date":"2015-04-30","portfolioValue":163213,"spCfValue":168617,"portfolioCumPct":1.6107,"spCumPct":1.608,"cashPct":0.1891,"netExtCf":0},{"date":"2015-05-30","portfolioValue":165334,"spCfValue":170650,"portfolioCumPct":1.6161,"spCumPct":1.611,"cashPct":0.198,"netExtCf":0},{"date":"2015-06-30","portfolioValue":167460,"spCfValue":172687,"portfolioCumPct":1.6215,"spCumPct":1.6141,"cashPct":0.2088,"netExtCf":0},{"date":"2015-07-30","portfolioValue":169590,"spCfValue":174726,"portfolioCumPct":1.6269,"spCumPct":1.6171,"cashPct":0.2207,"netExtCf":0},{"date":"2015-08-30","portfolioValue":171724,"spCfValue":176767,"portfolioCumPct":1.6323,"spCumPct":1.6201,"cashPct":0.2325,"netExtCf":0},{"date":"2015-09-30","portfolioValue":173863,"spCfValue":178810,"portfolioCumPct":1.6377,"spCumPct":1.6232,"cashPct":0.2431,"netExtCf":0},{"date":"2015-10-30","portfolioValue":176006,"spCfValue":180856,"portfolioCumPct":1.6432,"spCumPct":1.6262,"cashPct":0.2517,"netExtCf":0},{"date":"2015-11-30","portfolioValue":178154,"spCfValue":182904,"portfolioCumPct":1.6486,"spCumPct":1.6293,"cashPct":0.2575,"netExtCf":0},{"date":"2015-12-30","portfolioValue":180305,"spCfValue":184955,"portfolioCumPct":1.6541,"spCumPct":1.6323,"cashPct":0.2599,"netExtCf":0},{"date":"2016-01-30","portfolioValue":184043,"spCfValue":188548,"portfolioCumPct":1.6828,"spCumPct":1.6573,"cashPct":0.1847,"netExtCf":0},{"date":"2016-02-28","portfolioValue":187822,"spCfValue":192176,"portfolioCumPct":1.7119,"spCumPct":1.6825,"cashPct":0.1918,"netExtCf":0},{"date":"2016-03-30","portfolioValue":191641,"spCfValue":195838,"portfolioCumPct":1.7412,"spCumPct":1.7079,"cashPct":0.2014,"netExtCf":0},{"date":"2016-04-30","portfolioValue":195502,"spCfValue":199535,"portfolioCumPct":1.7709,"spCumPct":1.7336,"cashPct":0.2127,"netExtCf":0},{"date":"2016-05-30","portfolioValue":199405,"spCfValue":203267,"portfolioCumPct":1.8009,"spCumPct":1.7596,"cashPct":0.2247,"netExtCf":0},{"date":"2016-06-30","portfolioValue":203349,"spCfValue":207034,"portfolioCumPct":1.8313,"spCumPct":1.7858,"cashPct":0.2362,"netExtCf":0},{"date":"2016-07-30","portfolioValue":207337,"spCfValue":210838,"portfolioCumPct":1.8619,"spCumPct":1.8122,"cashPct":0.2463,"netExtCf":0},{"date":"2016-08-30","portfolioValue":211367,"spCfValue":214677,"portfolioCumPct":1.8929,"spCumPct":1.8389,"cashPct":0.254,"netExtCf":0},{"date":"2016-09-30","portfolioValue":215442,"spCfValue":218552,"portfolioCumPct":1.9243,"spCumPct":1.8658,"cashPct":0.2587,"netExtCf":0},{"date":"2016-10-30","portfolioValue":219560,"spCfValue":222464,"portfolioCumPct":1.956,"spCumPct":1.893,"cashPct":0.26,"netExtCf":0},{"date":"2016-11-30","portfolioValue":223723,"spCfValue":226414,"portfolioCumPct":1.988,"spCumPct":1.9205,"cashPct":0.2576,"netExtCf":0},{"date":"2016-12-30","portfolioValue":227932,"spCfValue":230401,"portfolioCumPct":2.0203,"spCumPct":1.9482,"cashPct":0.2519,"netExtCf":0},{"date":"2017-01-30","portfolioValue":233077,"spCfValue":236057,"portfolioCumPct":2.0649,"spCumPct":1.997,"cashPct":0.205,"netExtCf":0},{"date":"2017-02-28","portfolioValue":238299,"spCfValue":241807,"portfolioCumPct":2.11,"spCumPct":2.0467,"cashPct":0.2167,"netExtCf":0},{"date":"2017-03-30","portfolioValue":243597,"spCfValue":247653,"portfolioCumPct":2.1559,"spCumPct":2.0972,"cashPct":0.2286,"netExtCf":0},{"date":"2017-04-30","portfolioValue":248974,"spCfValue":253595,"portfolioCumPct":2.2024,"spCumPct":2.1485,"cashPct":0.2398,"netExtCf":0},{"date":"2017-05-30","portfolioValue":254429,"spCfValue":259636,"portfolioCumPct":2.2496,"spCumPct":2.2007,"cashPct":0.2492,"netExtCf":0},{"date":"2017-06-30","portfolioValue":259965,"spCfValue":265776,"portfolioCumPct":2.2976,"spCumPct":2.2537,"cashPct":0.2559,"netExtCf":0},{"date":"2017-07-30","portfolioValue":265583,"spCfValue":272018,"portfolioCumPct":2.3462,"spCumPct":2.3076,"cashPct":0.2595,"netExtCf":0},{"date":"2017-08-30","portfolioValue":271284,"spCfValue":278364,"portfolioCumPct":2.3955,"spCumPct":2.3624,"cashPct":0.2596,"netExtCf":0},{"date":"2017-09-30","portfolioValue":277069,"spCfValue":284815,"portfolioCumPct":2.4456,"spCumPct":2.4181,"cashPct":0.2561,"netExtCf":0},{"date":"2017-10-30","portfolioValue":282939,"spCfValue":291373,"portfolioCumPct":2.4964,"spCumPct":2.4748,"cashPct":0.2494,"netExtCf":0},{"date":"2017-11-30","portfolioValue":288895,"spCfValue":298040,"portfolioCumPct":2.5479,"spCumPct":2.5324,"cashPct":0.24,"netExtCf":0},{"date":"2017-12-30","portfolioValue":294940,"spCfValue":304817,"portfolioCumPct":2.6002,"spCumPct":2.5909,"cashPct":0.2289,"netExtCf":0},{"date":"2018-01-30","portfolioValue":296027,"spCfValue":305515,"portfolioCumPct":2.5917,"spCumPct":2.5774,"cashPct":0.2325,"netExtCf":0},{"date":"2018-02-28","portfolioValue":297113,"spCfValue":306210,"portfolioCumPct":2.5832,"spCumPct":2.5641,"cashPct":0.2431,"netExtCf":0},{"date":"2018-03-30","portfolioValue":298195,"spCfValue":306902,"portfolioCumPct":2.5748,"spCumPct":2.5507,"cashPct":0.2517,"netExtCf":0},{"date":"2018-04-30","portfolioValue":299275,"spCfValue":307592,"portfolioCumPct":2.5663,"spCumPct":2.5374,"cashPct":0.2575,"netExtCf":0},{"date":"2018-05-30","portfolioValue":300353,"spCfValue":308280,"portfolioCumPct":2.5579,"spCumPct":2.5242,"cashPct":0.2599,"netExtCf":0},{"date":"2018-06-30","portfolioValue":301428,"spCfValue":308964,"portfolioCumPct":2.5495,"spCumPct":2.511,"cashPct":0.2588,"netExtCf":0},{"date":"2018-07-30","portfolioValue":302501,"spCfValue":309646,"portfolioCumPct":2.5411,"spCumPct":2.4979,"cashPct":0.2542,"netExtCf":0},{"date":"2018-08-30","portfolioValue":303571,"spCfValue":310326,"portfolioCumPct":2.5327,"spCumPct":2.4848,"cashPct":0.2465,"netExtCf":0},{"date":"2018-09-30","portfolioValue":304638,"spCfValue":311004,"portfolioCumPct":2.5244,"spCumPct":2.4717,"cashPct":0.2365,"netExtCf":0},{"date":"2018-10-30","portfolioValue":305703,"spCfValue":311678,"portfolioCumPct":2.516,"spCumPct":2.4587,"cashPct":0.225,"netExtCf":0},{"date":"2018-11-30","portfolioValue":306765,"spCfValue":312350,"portfolioCumPct":2.5077,"spCumPct":2.4458,"cashPct":0.213,"netExtCf":0},{"date":"2018-12-30","portfolioValue":307825,"spCfValue":313020,"portfolioCumPct":2.4994,"spCumPct":2.4329,"cashPct":0.2017,"netExtCf":0},{"date":"2019-01-30","portfolioValue":315638,"spCfValue":322083,"portfolioCumPct":2.5679,"spCumPct":2.5121,"cashPct":0.254,"netExtCf":0},{"date":"2019-02-28","portfolioValue":323603,"spCfValue":331356,"portfolioCumPct":2.6378,"spCumPct":2.5932,"cashPct":0.2587,"netExtCf":0},{"date":"2019-03-30","portfolioValue":331724,"spCfValue":340843,"portfolioCumPct":2.709,"spCumPct":2.6761,"cashPct":0.26,"netExtCf":0},{"date":"2019-04-30","portfolioValue":340005,"spCfValue":350549,"portfolioCumPct":2.7817,"spCumPct":2.761,"cashPct":0.2576,"netExtCf":0},{"date":"2019-05-30","portfolioValue":348448,"spCfValue":360479,"portfolioCumPct":2.8557,"spCumPct":2.8478,"cashPct":0.2519,"netExtCf":0},{"date":"2019-06-30","portfolioValue":357055,"spCfValue":370638,"portfolioCumPct":2.9312,"spCumPct":2.9366,"cashPct":0.2434,"netExtCf":0},{"date":"2019-07-30","portfolioValue":365832,"spCfValue":381032,"portfolioCumPct":3.0082,"spCumPct":3.0275,"cashPct":0.2328,"netExtCf":0},{"date":"2019-08-30","portfolioValue":374780,"spCfValue":391666,"portfolioCumPct":3.0867,"spCumPct":3.1204,"cashPct":0.221,"netExtCf":0},{"date":"2019-09-30","portfolioValue":383904,"spCfValue":402544,"portfolioCumPct":3.1667,"spCumPct":3.2155,"cashPct":0.2091,"netExtCf":0},{"date":"2019-10-30","portfolioValue":393206,"spCfValue":413674,"portfolioCumPct":3.2483,"spCumPct":3.3128,"cashPct":0.1982,"netExtCf":0},{"date":"2019-11-30","portfolioValue":402690,"spCfValue":425062,"portfolioCumPct":3.3315,"spCumPct":3.4124,"cashPct":0.1893,"netExtCf":0},{"date":"2019-12-30","portfolioValue":412360,"spCfValue":436711,"portfolioCumPct":3.4163,"spCumPct":3.5142,"cashPct":0.1831,"netExtCf":0},{"date":"2020-01-30","portfolioValue":420319,"spCfValue":445659,"portfolioCumPct":3.4728,"spCumPct":3.5782,"cashPct":0.2596,"netExtCf":0},{"date":"2020-02-28","portfolioValue":428380,"spCfValue":454734,"portfolioCumPct":3.5301,"spCumPct":3.6431,"cashPct":0.2561,"netExtCf":0},{"date":"2020-03-30","portfolioValue":436544,"spCfValue":463938,"portfolioCumPct":3.5882,"spCumPct":3.7089,"cashPct":0.2494,"netExtCf":0},{"date":"2020-04-30","portfolioValue":444813,"spCfValue":473272,"portfolioCumPct":3.6469,"spCumPct":3.7757,"cashPct":0.24,"netExtCf":0},{"date":"2020-05-30","portfolioValue":453188,"spCfValue":482738,"portfolioCumPct":3.7064,"spCumPct":3.8434,"cashPct":0.2289,"netExtCf":0},{"date":"2020-06-30","portfolioValue":461670,"spCfValue":492338,"portfolioCumPct":3.7667,"spCumPct":3.912,"cashPct":0.217,"netExtCf":0},{"date":"2020-07-30","portfolioValue":470260,"spCfValue":502075,"portfolioCumPct":3.8278,"spCumPct":3.9817,"cashPct":0.2053,"netExtCf":0},{"date":"2020-08-30","portfolioValue":478961,"spCfValue":511949,"portfolioCumPct":3.8896,"spCumPct":4.0523,"cashPct":0.195,"netExtCf":0},{"date":"2020-09-30","portfolioValue":487773,"spCfValue":521963,"portfolioCumPct":3.9522,"spCumPct":4.1239,"cashPct":0.1869,"netExtCf":0},{"date":"2020-10-30","portfolioValue":496698,"spCfValue":532120,"portfolioCumPct":4.0157,"spCumPct":4.1965,"cashPct":0.1817,"netExtCf":0},{"date":"2020-11-30","portfolioValue":505738,"spCfValue":542420,"portfolioCumPct":4.0799,"spCumPct":4.2702,"cashPct":0.18,"netExtCf":0},{"date":"2020-12-30","portfolioValue":514893,"spCfValue":552866,"portfolioCumPct":4.145,"spCumPct":4.3449,"cashPct":0.1818,"netExtCf":0},{"date":"2021-01-30","portfolioValue":525994,"spCfValue":567372,"portfolioCumPct":4.2291,"spCumPct":4.4584,"cashPct":0.2465,"netExtCf":0},{"date":"2021-02-28","portfolioValue":537278,"spCfValue":582186,"portfolioCumPct":4.3147,"spCumPct":4.5744,"cashPct":0.2365,"netExtCf":0},{"date":"2021-03-30","portfolioValue":548745,"spCfValue":597314,"portfolioCumPct":4.4016,"spCumPct":4.6929,"cashPct":0.225,"netExtCf":0},{"date":"2021-04-30","portfolioValue":560401,"spCfValue":612765,"portfolioCumPct":4.49,"spCumPct":4.8138,"cashPct":0.213,"netExtCf":0},{"date":"2021-05-30","portfolioValue":572247,"spCfValue":628543,"portfolioCumPct":4.5798,"spCumPct":4.9374,"cashPct":0.2017,"netExtCf":0},{"date":"2021-06-30","portfolioValue":584288,"spCfValue":644656,"portfolioCumPct":4.6711,"spCumPct":5.0635,"cashPct":0.192,"netExtCf":0},{"date":"2021-07-30","portfolioValue":596525,"spCfValue":661113,"portfolioCumPct":4.7639,"spCumPct":5.1924,"cashPct":0.1848,"netExtCf":0},{"date":"2021-08-30","portfolioValue":608962,"spCfValue":677919,"portfolioCumPct":4.8582,"spCumPct":5.324,"cashPct":0.1808,"netExtCf":0},{"date":"2021-09-30","portfolioValue":621603,"spCfValue":695081,"portfolioCumPct":4.9541,"spCumPct":5.4583,"cashPct":0.1802,"netExtCf":0},{"date":"2021-10-30","portfolioValue":634450,"spCfValue":712608,"portfolioCumPct":5.0515,"spCumPct":5.5956,"cashPct":0.1832,"netExtCf":0},{"date":"2021-11-30","portfolioValue":647508,"spCfValue":730509,"portfolioCumPct":5.1505,"spCumPct":5.7357,"cashPct":0.1895,"netExtCf":0},{"date":"2021-12-30","portfolioValue":660780,"spCfValue":748789,"portfolioCumPct":5.2511,"spCumPct":5.8788,"cashPct":0.1985,"netExtCf":0},{"date":"2022-01-30","portfolioValue":656331,"spCfValue":739191,"portfolioCumPct":5.1837,"spCumPct":5.7653,"cashPct":0.221,"netExtCf":0},{"date":"2022-02-28","portfolioValue":651931,"spCfValue":729750,"portfolioCumPct":5.117,"spCumPct":5.6537,"cashPct":0.2091,"netExtCf":0},{"date":"2022-03-30","portfolioValue":647579,"spCfValue":720466,"portfolioCumPct":5.0511,"spCumPct":5.5439,"cashPct":0.1982,"netExtCf":0},{"date":"2022-04-30","portfolioValue":643273,"spCfValue":711335,"portfolioCumPct":4.9858,"spCumPct":5.4359,"cashPct":0.1893,"netExtCf":0},{"date":"2022-05-30","portfolioValue":639013,"spCfValue":702355,"portfolioCumPct":4.9213,"spCumPct":5.3297,"cashPct":0.1831,"netExtCf":0},{"date":"2022-06-30","portfolioValue":634800,"spCfValue":693523,"portfolioCumPct":4.8574,"spCumPct":5.2253,"cashPct":0.1802,"netExtCf":0},{"date":"2022-07-30","portfolioValue":630632,"spCfValue":684836,"portfolioCumPct":4.7942,"spCumPct":5.1225,"cashPct":0.1808,"netExtCf":0},{"date":"2022-08-30","portfolioValue":626509,"spCfValue":676293,"portfolioCumPct":4.7318,"spCumPct":5.0215,"cashPct":0.185,"netExtCf":0},{"date":"2022-09-30","portfolioValue":622430,"spCfValue":667891,"portfolioCumPct":4.67,"spCumPct":4.9221,"cashPct":0.1923,"netExtCf":0},{"date":"2022-10-30","portfolioValue":618395,"spCfValue":659628,"portfolioCumPct":4.6088,"spCumPct":4.8244,"cashPct":0.202,"netExtCf":0},{"date":"2022-11-30","portfolioValue":614405,"spCfValue":651501,"portfolioCumPct":4.5483,"spCumPct":4.7283,"cashPct":0.2134,"netExtCf":0},{"date":"2022-12-30","portfolioValue":610456,"spCfValue":643508,"portfolioCumPct":4.4885,"spCumPct":4.6338,"cashPct":0.2253,"netExtCf":0},{"date":"2023-01-30","portfolioValue":623672,"spCfValue":658909,"portfolioCumPct":4.5832,"spCumPct":4.7445,"cashPct":0.195,"netExtCf":0},{"date":"2023-02-28","portfolioValue":637116,"spCfValue":674614,"portfolioCumPct":4.6796,"spCumPct":4.8573,"cashPct":0.1869,"netExtCf":0},{"date":"2023-03-30","portfolioValue":650792,"spCfValue":690626,"portfolioCumPct":4.7777,"spCumPct":4.9724,"cashPct":0.1817,"netExtCf":0},{"date":"2023-04-30","portfolioValue":664704,"spCfValue":706954,"portfolioCumPct":4.8774,"spCumPct":5.0898,"cashPct":0.18,"netExtCf":0},{"date":"2023-05-30","portfolioValue":678856,"spCfValue":723602,"portfolioCumPct":4.9789,"spCumPct":5.2094,"cashPct":0.1818,"netExtCf":0},{"date":"2023-06-30","portfolioValue":693253,"spCfValue":740577,"portfolioCumPct":5.0821,"spCumPct":5.3314,"cashPct":0.1871,"netExtCf":0},{"date":"2023-07-30","portfolioValue":707898,"spCfValue":757885,"portfolioCumPct":5.1871,"spCumPct":5.4558,"cashPct":0.1953,"netExtCf":0},{"date":"2023-08-30","portfolioValue":722796,"spCfValue":775534,"portfolioCumPct":5.2939,"spCumPct":5.5827,"cashPct":0.2057,"netExtCf":0},{"date":"2023-09-30","portfolioValue":737951,"spCfValue":793530,"portfolioCumPct":5.4025,"spCumPct":5.712,"cashPct":0.2173,"netExtCf":0},{"date":"2023-10-30","portfolioValue":753367,"spCfValue":811879,"portfolioCumPct":5.5131,"spCumPct":5.8439,"cashPct":0.2293,"netExtCf":0},{"date":"2023-11-30","portfolioValue":769050,"spCfValue":830589,"portfolioCumPct":5.6255,"spCumPct":5.9783,"cashPct":0.2403,"netExtCf":0},{"date":"2023-12-30","portfolioValue":785004,"spCfValue":849666,"portfolioCumPct":5.7399,"spCumPct":6.1155,"cashPct":0.2496,"netExtCf":0},{"date":"2024-01-30","portfolioValue":799478,"spCfValue":868372,"portfolioCumPct":5.8411,"spCumPct":6.249,"cashPct":0.1808,"netExtCf":0},{"date":"2024-02-28","portfolioValue":814169,"spCfValue":887428,"portfolioCumPct":5.9439,"spCumPct":6.3851,"cashPct":0.1802,"netExtCf":0},{"date":"2024-03-30","portfolioValue":829081,"spCfValue":906842,"portfolioCumPct":6.0483,"spCumPct":6.5237,"cashPct":0.1832,"netExtCf":0},{"date":"2024-04-30","portfolioValue":844217,"spCfValue":926621,"portfolioCumPct":6.1542,"spCumPct":6.6649,"cashPct":0.1895,"netExtCf":0},{"date":"2024-05-30","portfolioValue":859581,"spCfValue":946771,"portfolioCumPct":6.2617,"spCumPct":6.8088,"cashPct":0.1985,"netExtCf":0},{"date":"2024-06-30","portfolioValue":875175,"spCfValue":967299,"portfolioCumPct":6.3708,"spCumPct":6.9553,"cashPct":0.2095,"netExtCf":0},{"date":"2024-07-30","portfolioValue":891004,"spCfValue":988212,"portfolioCumPct":6.4816,"spCumPct":7.1046,"cashPct":0.2213,"netExtCf":0},{"date":"2024-08-30","portfolioValue":907070,"spCfValue":1009518,"portfolioCumPct":6.594,"spCumPct":7.2567,"cashPct":0.2331,"netExtCf":0},{"date":"2024-09-30","portfolioValue":923379,"spCfValue":1031224,"portfolioCumPct":6.7081,"spCumPct":7.4117,"cashPct":0.2437,"netExtCf":0},{"date":"2024-10-30","portfolioValue":939932,"spCfValue":1053337,"portfolioCumPct":6.824,"spCumPct":7.5696,"cashPct":0.2522,"netExtCf":0},{"date":"2024-11-30","portfolioValue":956734,"spCfValue":1075865,"portfolioCumPct":6.9415,"spCumPct":7.7304,"cashPct":0.2577,"netExtCf":0},{"date":"2024-12-30","portfolioValue":973788,"spCfValue":1098816,"portfolioCumPct":7.0609,"spCumPct":7.8943,"cashPct":0.26,"netExtCf":0},{"date":"2025-01-30","portfolioValue":992194,"spCfValue":1116756,"portfolioCumPct":7.1911,"spCumPct":8.0172,"cashPct":0.185,"netExtCf":0},{"date":"2025-02-28","portfolioValue":1010897,"spCfValue":1134944,"portfolioCumPct":7.3234,"spCumPct":8.1418,"cashPct":0.1923,"netExtCf":0},{"date":"2025-03-30","portfolioValue":1029902,"spCfValue":1153383,"portfolioCumPct":7.4578,"spCumPct":8.2681,"cashPct":0.202,"netExtCf":0},{"date":"2025-04-30","portfolioValue":1049214,"spCfValue":1172077,"portfolioCumPct":7.5944,"spCumPct":8.3962,"cashPct":0.2134,"netExtCf":0},{"date":"2025-05-30","portfolioValue":1068839,"spCfValue":1191029,"portfolioCumPct":7.7332,"spCumPct":8.526,"cashPct":0.2253,"netExtCf":0},{"date":"2025-06-30","portfolioValue":1088780,"spCfValue":1210244,"portfolioCumPct":7.8743,"spCumPct":8.6576,"cashPct":0.2368,"netExtCf":0},{"date":"2025-07-30","portfolioValue":1109043,"spCfValue":1229723,"portfolioCumPct":8.0176,"spCumPct":8.791,"cashPct":0.2468,"netExtCf":0},{"date":"2025-08-30","portfolioValue":1129634,"spCfValue":1249472,"portfolioCumPct":8.1633,"spCumPct":8.9263,"cashPct":0.2544,"netExtCf":0},{"date":"2025-09-30","portfolioValue":1150557,"spCfValue":1269493,"portfolioCumPct":8.3113,"spCumPct":9.0635,"cashPct":0.2589,"netExtCf":0},{"date":"2025-10-30","portfolioValue":1171817,"spCfValue":1289792,"portfolioCumPct":8.4617,"spCumPct":9.2025,"cashPct":0.2599,"netExtCf":0},{"date":"2025-11-30","portfolioValue":1193422,"spCfValue":1310370,"portfolioCumPct":8.6145,"spCumPct":9.3435,"cashPct":0.2574,"netExtCf":0},{"date":"2025-12-30","portfolioValue":1215375,"spCfValue":1331233,"portfolioCumPct":8.7698,"spCumPct":9.4864,"cashPct":0.2515,"netExtCf":0},{"date":"2026-01-30","portfolioValue":1229950,"spCfValue":1344403,"portfolioCumPct":8.8654,"spCumPct":9.5684,"cashPct":0.2057,"netExtCf":0},{"date":"2026-02-28","portfolioValue":1244667,"spCfValue":1357676,"portfolioCumPct":8.962,"spCumPct":9.6511,"cashPct":0.2173,"netExtCf":0},{"date":"2026-03-30","portfolioValue":1259528,"spCfValue":1371052,"portfolioCumPct":9.0595,"spCumPct":9.7344,"cashPct":0.2293,"netExtCf":0},{"date":"2026-04-30","portfolioValue":1274535,"spCfValue":1384534,"portfolioCumPct":9.158,"spCumPct":9.8183,"cashPct":0.2403,"netExtCf":0},{"date":"2026-05-30","portfolioValue":1289689,"spCfValue":1398120,"portfolioCumPct":9.2574,"spCumPct":9.9029,"cashPct":0.2496,"netExtCf":0},{"date":"2026-06-30","portfolioValue":1304991,"spCfValue":1411813,"portfolioCumPct":9.3578,"spCumPct":9.9882,"cashPct":0.2562,"netExtCf":0},{"date":"2026-07-30","portfolioValue":1320442,"spCfValue":1425613,"portfolioCumPct":9.4592,"spCumPct":10.0742,"cashPct":0.2596,"netExtCf":0},{"date":"2026-08-30","portfolioValue":1336046,"spCfValue":1439521,"portfolioCumPct":9.5616,"spCumPct":10.1608,"cashPct":0.2595,"netExtCf":0},{"date":"2026-09-30","portfolioValue":1351801,"spCfValue":1453538,"portfolioCumPct":9.665,"spCumPct":10.2481,"cashPct":0.2558,"netExtCf":0},{"date":"2026-10-30","portfolioValue":1367711,"spCfValue":1467664,"portfolioCumPct":9.7694,"spCumPct":10.336,"cashPct":0.2489,"netExtCf":0},{"date":"2026-11-30","portfolioValue":1383777,"spCfValue":1481901,"portfolioCumPct":9.8748,"spCumPct":10.4247,"cashPct":0.2395,"netExtCf":0},{"date":"2026-12-30","portfolioValue":1400000,"spCfValue":1496249,"portfolioCumPct":9.9812,"spCumPct":10.5141,"cashPct":0.2283,"netExtCf":0}]},"syncStatus":[{"accountKey":"ibkr_taxable_a","institution":"Interactive Brokers","accountLabel":"Partner A Taxable IBKR","owner":"Partner A","taxBucket":"Taxable","source":"snaptrade","status":"OK","lastSync":"2026-12-25","totalValue":344500,"cashValue":20000,"notes":"Synced via SnapTrade","isStale":false,"accountGroup":"Taxable"},{"accountKey":"ibkr_roth_a","institution":"Interactive Brokers","accountLabel":"Partner A Roth IBKR","owner":"Partner A","taxBucket":"Roth","source":"snaptrade","status":"OK","lastSync":"2026-12-25","totalValue":60900,"cashValue":0,"notes":"Synced via SnapTrade","isStale":false,"accountGroup":"Roth+HSA"},{"accountKey":"ibkr_taxable_b","institution":"Interactive Brokers","accountLabel":"Partner B Taxable IBKR","owner":"Partner B","taxBucket":"Taxable","source":"snaptrade","status":"OK","lastSync":"2026-12-25","totalValue":96800,"cashValue":0,"notes":"Synced via SnapTrade","isStale":false,"accountGroup":"Taxable"},{"accountKey":"schwab_pcra_a","institution":"Charles Schwab","accountLabel":"Partner A Schwab SDBA 401k","owner":"Partner A","taxBucket":"SDBA","source":"snaptrade","status":"OK","lastSync":"2026-12-25","totalValue":377000,"cashValue":228200,"notes":"401k SDBA; transfers with Vanguard 401k auto-ignored","isStale":false,"accountGroup":"401k"},{"accountKey":"vanguard_401k_a","institution":"Vanguard","accountLabel":"Partner A Vanguard 401k","owner":"Partner A","taxBucket":"401k_PreTax","source":"snaptrade","status":"OK","lastSync":"2026-12-25","totalValue":73500,"cashValue":73500,"notes":"Core 401k funds; Schwab PCRA mirror stripped","isStale":false,"accountGroup":"401k"},{"accountKey":"schwab_roth_b","institution":"Charles Schwab","accountLabel":"Partner B Schwab Roth IRA","owner":"Partner B","taxBucket":"Roth","source":"snaptrade","status":"OK","lastSync":"2026-12-25","totalValue":135000,"cashValue":45000,"notes":"Synced via SnapTrade","isStale":false,"accountGroup":"Roth+HSA"},{"accountKey":"chase_checking","institution":"Chase","accountLabel":"Chase Checking","owner":"Joint","taxBucket":"Banking","source":"snaptrade","status":"OK","lastSync":"2026-12-25","totalValue":32500,"cashValue":32500,"notes":"Net Worth only (excluded from Investment Cash %)","isStale":false,"accountGroup":"Banking"},{"accountKey":"voya_401k_b","institution":"Voya","accountLabel":"Partner B Voya 401k","owner":"Partner B","taxBucket":"401k_PreTax","source":"manual","status":"MANUAL","lastSync":"2026-12-23","totalValue":78000,"cashValue":0,"notes":"Quarterly share update + live daily NAV","isStale":false,"accountGroup":"401k"},{"accountKey":"adp_401k_b","institution":"ADP","accountLabel":"Partner B ADP 401k","owner":"Partner B","taxBucket":"401k_PreTax","source":"manual","status":"MANUAL","lastSync":"2026-12-23","totalValue":55200,"cashValue":0,"notes":"Quarterly share update + live daily NAV","isStale":false,"accountGroup":"401k"},{"accountKey":"rsu_plan_a","institution":"Equity Plan","accountLabel":"Partner A Equity Plan (RSUs)","owner":"Partner A","taxBucket":"Taxable","source":"manual","status":"MANUAL","lastSync":"2026-12-25","totalValue":119700,"cashValue":0,"notes":"Vested shares + live daily quote","isStale":false,"accountGroup":"Taxable"},{"accountKey":"hsa_a","institution":"HealthEquity","accountLabel":"HealthEquity HSA","owner":"Partner A","taxBucket":"HSA","source":"manual","status":"MANUAL","lastSync":"2026-12-25","totalValue":59400,"cashValue":0,"notes":"HSA shares + live daily NAV","isStale":false,"accountGroup":"Roth+HSA"},{"accountKey":"home_est","institution":"Real Estate","accountLabel":"Primary Home (Est.)","owner":"Joint","taxBucket":"Real_Estate","source":"manual","status":"MANUAL","lastSync":"2026-12-25","totalValue":920000,"cashValue":0,"notes":"Net Worth only (illustrative estimate)","isStale":false,"accountGroup":"Real Estate & Mortgage"},{"accountKey":"mortgage","institution":"Mortgage Lender","accountLabel":"Primary Mortgage","owner":"Joint","taxBucket":"Debt","source":"manual","status":"MANUAL","lastSync":"2026-12-01","totalValue":-412500,"cashValue":0,"notes":"Fixed-rate auto-amortizing monthly schedule","isStale":false,"accountGroup":"Real Estate & Mortgage"}]};
+      var DEMO_PAYLOAD = {"meta":{"mode":"SNAPTRADE_SYNCED","asOf":"2026-12-25","staleAccounts":0,"syncedAccountCount":13,"warnings":[],"generatedAt":"2026-12-25T04:54:11.677Z","isDemo":true},"netWorth":{"hasExternalAccounts":true,"totalNetWorth":1940000,"investmentTotal":1400000,"investmentStocks":1033300,"investmentCash":366700,"cashPct":0.2619,"banking":32500,"realEstate":920000,"realEstateNetEquity":507500,"liabilities":412500,"changeSincePrev":23500,"changePctSincePrev":0.0123,"byTaxBucket":[{"label":"Taxable","value":561000,"pct":0.4007},{"label":"401k (incl. SDBA)","value":583700,"pct":0.4169},{"label":"Roth+HSA","value":255300,"pct":0.1824}],"byOwner":[{"label":"Partner A","value":1035000,"pct":0.5335},{"label":"Partner B","value":365000,"pct":0.1881},{"label":"Joint","value":540000,"pct":0.2784}],"history":[{"date":"2026-01-31","totalNetWorth":1718000,"investmentTotal":1210000,"investmentStocks":883300,"investmentCash":326700,"banking":26000,"realEstate":905000,"liabilities":423000,"cashPct":0.27,"externalFlow":14000},{"date":"2026-03-31","totalNetWorth":1756500,"investmentTotal":1244000,"investmentStocks":905600,"investmentCash":338400,"banking":28500,"realEstate":905000,"liabilities":421000,"cashPct":0.272,"externalFlow":16500},{"date":"2026-05-31","totalNetWorth":1798000,"investmentTotal":1280000,"investmentStocks":942000,"investmentCash":338000,"banking":27000,"realEstate":910000,"liabilities":419000,"cashPct":0.2641,"externalFlow":12000},{"date":"2026-07-31","totalNetWorth":1842500,"investmentTotal":1318000,"investmentStocks":972000,"investmentCash":346000,"banking":31500,"realEstate":910000,"liabilities":417000,"cashPct":0.2625,"externalFlow":15000},{"date":"2026-09-30","totalNetWorth":1881000,"investmentTotal":1350000,"investmentStocks":996000,"investmentCash":354000,"banking":31000,"realEstate":915000,"liabilities":415000,"cashPct":0.2622,"externalFlow":11500},{"date":"2026-11-30","totalNetWorth":1916500,"investmentTotal":1379000,"investmentStocks":1018000,"investmentCash":361000,"banking":31000,"realEstate":920000,"liabilities":413500,"cashPct":0.2618,"externalFlow":13000},{"date":"2026-12-25","totalNetWorth":1940000,"investmentTotal":1400000,"investmentStocks":1033300,"investmentCash":366700,"banking":32500,"realEstate":920000,"liabilities":412500,"cashPct":0.2619,"externalFlow":8500}],"latestStaleAccounts":0,"latestStaleAccountNames":[],"ytdSummary":null,"unrealizedPnL":null},"allocation":{"totalPortfolioValue":1400000,"holdings":[{"symbol":"VTI","displayName":"Vanguard Total Stock Market ETF","theme":"US Broad Market","assetClass":"ETF/Fund","isCash":false,"shares":1100,"price":295,"marketValue":324500,"costBasis":248000,"unrealizedPnL":76500,"weightPct":0.2318,"taxSplit":{"Taxable":324500},"ownerSplit":{"Partner A":324500},"accounts":[{"owner":"Partner A","taxBucket":"Taxable","institution":"Interactive Brokers","accountLabel":"Partner A Taxable IBKR","shares":1100,"price":295,"marketValue":324500,"costBasis":248000,"unrealizedPnL":76500,"weightPct":0.2318,"source":"snaptrade","taxBucketGroup":"Taxable"}],"unrealizedPnLPct":0.3085,"taxBuckets":["Taxable"],"owners":["Partner A"],"taxSplitSummary":"Taxable","sector":"US Broad Market","taxBucketGroups":["Taxable"]},{"symbol":"JPST","displayName":"JPMorgan Ultra-Short Income ETF","theme":"Cash","assetClass":"Cash/MMF","isCash":true,"shares":4500,"price":50,"marketValue":225000,"costBasis":225540,"unrealizedPnL":-540,"weightPct":0.1607,"taxSplit":{"SDBA":180000,"Roth":45000},"ownerSplit":{"Partner A":180000,"Partner B":45000},"accounts":[{"owner":"Partner A","taxBucket":"SDBA","institution":"Charles Schwab","accountLabel":"Partner A Schwab SDBA 401k","shares":3600,"price":50,"marketValue":180000,"costBasis":180360,"unrealizedPnL":-360,"weightPct":0.1286,"source":"snaptrade","taxBucketGroup":"401k (incl. SDBA)"},{"owner":"Partner B","taxBucket":"Roth","institution":"Charles Schwab","accountLabel":"Partner B Schwab Roth IRA","shares":900,"price":50,"marketValue":45000,"costBasis":45180,"unrealizedPnL":-180,"weightPct":0.0321,"source":"snaptrade","taxBucketGroup":"Roth+HSA"}],"unrealizedPnLPct":-0.0024,"taxBuckets":["Roth","SDBA"],"owners":["Partner A","Partner B"],"taxSplitSummary":"SDBA 80% · Roth 20%","sector":"Cash & Money Market","taxBucketGroups":["401k (incl. SDBA)","Roth+HSA"]},{"symbol":"BRK.B","displayName":"Berkshire Hathaway Inc. Class B","theme":"Berkshire","assetClass":"Equity","isCash":false,"shares":320,"price":465,"marketValue":148800,"costBasis":112000,"unrealizedPnL":36800,"weightPct":0.1063,"taxSplit":{"SDBA":148800},"ownerSplit":{"Partner A":148800},"accounts":[{"owner":"Partner A","taxBucket":"SDBA","institution":"Charles Schwab","accountLabel":"Partner A Schwab SDBA 401k","shares":320,"price":465,"marketValue":148800,"costBasis":112000,"unrealizedPnL":36800,"weightPct":0.1063,"source":"snaptrade","taxBucketGroup":"401k (incl. SDBA)"}],"unrealizedPnLPct":0.3286,"taxBuckets":["SDBA"],"owners":["Partner A"],"taxSplitSummary":"SDBA","sector":"Financials","taxBucketGroups":["401k (incl. SDBA)"]},{"symbol":"GOOG","displayName":"Alphabet Inc. Class C (Vested RSUs)","theme":"Alphabet","assetClass":"Equity","isCash":false,"shares":420,"price":285,"marketValue":119700,"costBasis":88200,"unrealizedPnL":31500,"weightPct":0.0855,"taxSplit":{"Taxable":119700},"ownerSplit":{"Partner A":119700},"accounts":[{"owner":"Partner A","taxBucket":"Taxable","institution":"Equity Plan","accountLabel":"Partner A Equity Plan (RSUs)","shares":420,"price":285,"marketValue":119700,"costBasis":88200,"unrealizedPnL":31500,"weightPct":0.0855,"source":"manual","taxBucketGroup":"Taxable"}],"unrealizedPnLPct":0.3571,"taxBuckets":["Taxable"],"owners":["Partner A"],"taxSplitSummary":"Taxable","sector":"Communication Services","taxBucketGroups":["Taxable"]},{"symbol":"MSFT","displayName":"Microsoft Corporation","theme":"Cloud & AI","assetClass":"Equity","isCash":false,"shares":220,"price":440,"marketValue":96800,"costBasis":72600,"unrealizedPnL":24200,"weightPct":0.0691,"taxSplit":{"Taxable":96800},"ownerSplit":{"Partner B":96800},"accounts":[{"owner":"Partner B","taxBucket":"Taxable","institution":"Interactive Brokers","accountLabel":"Partner B Taxable IBKR","shares":220,"price":440,"marketValue":96800,"costBasis":72600,"unrealizedPnL":24200,"weightPct":0.0691,"source":"snaptrade","taxBucketGroup":"Taxable"}],"unrealizedPnLPct":0.3333,"taxBuckets":["Taxable"],"owners":["Partner B"],"taxSplitSummary":"Taxable","sector":"Technology","taxBucketGroups":["Taxable"]},{"symbol":"PROSY","displayName":"Prosus N.V. ADR","theme":"Global Internet","assetClass":"Equity","isCash":false,"shares":12000,"price":7.5,"marketValue":90000,"costBasis":81600,"unrealizedPnL":8400,"weightPct":0.0643,"taxSplit":{"Roth":90000},"ownerSplit":{"Partner B":90000},"accounts":[{"owner":"Partner B","taxBucket":"Roth","institution":"Charles Schwab","accountLabel":"Partner B Schwab Roth IRA","shares":12000,"price":7.5,"marketValue":90000,"costBasis":81600,"unrealizedPnL":8400,"weightPct":0.0643,"source":"snaptrade","taxBucketGroup":"Roth+HSA"}],"unrealizedPnLPct":0.1029,"taxBuckets":["Roth"],"owners":["Partner B"],"taxSplitSummary":"Roth","sector":"Communication Services","taxBucketGroups":["Roth+HSA"]},{"symbol":"VFWSX","displayName":"Vanguard FTSE All-World ex-US Index Instl","theme":"International Equity","assetClass":"ETF/Fund","isCash":false,"shares":520,"price":150,"marketValue":78000,"costBasis":65000,"unrealizedPnL":13000,"weightPct":0.0557,"taxSplit":{"401k_PreTax":78000},"ownerSplit":{"Partner B":78000},"accounts":[{"owner":"Partner B","taxBucket":"401k_PreTax","institution":"Voya","accountLabel":"Partner B Voya 401k","shares":520,"price":150,"marketValue":78000,"costBasis":65000,"unrealizedPnL":13000,"weightPct":0.0557,"source":"manual","taxBucketGroup":"401k (incl. SDBA)"}],"unrealizedPnLPct":0.2,"taxBuckets":["401k_PreTax"],"owners":["Partner B"],"taxSplitSummary":"401k_PreTax","sector":"International Equity Fund","taxBucketGroups":["401k (incl. SDBA)"]},{"symbol":"PIMIX","displayName":"PIMCO Income Fund Institutional Class","theme":"Cash","assetClass":"Cash/MMF","isCash":true,"shares":7000,"price":10.5,"marketValue":73500,"costBasis":73150,"unrealizedPnL":350,"weightPct":0.0525,"taxSplit":{"401k_PreTax":73500},"ownerSplit":{"Partner A":73500},"accounts":[{"owner":"Partner A","taxBucket":"401k_PreTax","institution":"Vanguard","accountLabel":"Partner A Vanguard 401k","shares":7000,"price":10.5,"marketValue":73500,"costBasis":73150,"unrealizedPnL":350,"weightPct":0.0525,"source":"snaptrade","taxBucketGroup":"401k (incl. SDBA)"}],"unrealizedPnLPct":0.0048,"taxBuckets":["401k_PreTax"],"owners":["Partner A"],"taxSplitSummary":"401k_PreTax","sector":"Cash & Money Market","taxBucketGroups":["401k (incl. SDBA)"]},{"symbol":"CASH","displayName":"Cash & Settlement","theme":"Cash","assetClass":"Cash/MMF","isCash":true,"shares":68200,"price":1,"marketValue":68200,"costBasis":68200,"unrealizedPnL":0,"weightPct":0.0487,"taxSplit":{"SDBA":48200,"Taxable":20000},"ownerSplit":{"Partner A":68200},"accounts":[{"owner":"Partner A","taxBucket":"SDBA","institution":"Charles Schwab","accountLabel":"Partner A Schwab SDBA 401k","shares":48200,"price":1,"marketValue":48200,"costBasis":48200,"unrealizedPnL":0,"weightPct":0.0344,"source":"snaptrade","taxBucketGroup":"401k (incl. SDBA)"},{"owner":"Partner A","taxBucket":"Taxable","institution":"Interactive Brokers","accountLabel":"Partner A Taxable IBKR","shares":20000,"price":1,"marketValue":20000,"costBasis":20000,"unrealizedPnL":0,"weightPct":0.0143,"source":"snaptrade","taxBucketGroup":"Taxable"}],"unrealizedPnLPct":0,"taxBuckets":["SDBA","Taxable"],"owners":["Partner A"],"taxSplitSummary":"SDBA 71% · Taxable 29%","sector":"Cash & Money Market","taxBucketGroups":["401k (incl. SDBA)","Taxable"]},{"symbol":"GOOGL","displayName":"Alphabet Inc. Class A","theme":"Alphabet","assetClass":"Equity","isCash":false,"shares":210,"price":290,"marketValue":60900,"costBasis":44100,"unrealizedPnL":16800,"weightPct":0.0435,"taxSplit":{"Roth":60900},"ownerSplit":{"Partner A":60900},"accounts":[{"owner":"Partner A","taxBucket":"Roth","institution":"Interactive Brokers","accountLabel":"Partner A Roth IBKR","shares":210,"price":290,"marketValue":60900,"costBasis":44100,"unrealizedPnL":16800,"weightPct":0.0435,"source":"snaptrade","taxBucketGroup":"Roth+HSA"}],"unrealizedPnLPct":0.381,"taxBuckets":["Roth"],"owners":["Partner A"],"taxSplitSummary":"Roth","sector":"Communication Services","taxBucketGroups":["Roth+HSA"]},{"symbol":"VEMIX","displayName":"Vanguard Emerging Markets Stock Index Instl","theme":"Emerging Markets","assetClass":"ETF/Fund","isCash":false,"shares":1800,"price":33,"marketValue":59400,"costBasis":51000,"unrealizedPnL":8400,"weightPct":0.0424,"taxSplit":{"HSA":59400},"ownerSplit":{"Partner A":59400},"accounts":[{"owner":"Partner A","taxBucket":"HSA","institution":"HealthEquity","accountLabel":"HealthEquity HSA","shares":1800,"price":33,"marketValue":59400,"costBasis":51000,"unrealizedPnL":8400,"weightPct":0.0424,"source":"manual","taxBucketGroup":"Roth+HSA"}],"unrealizedPnLPct":0.1647,"taxBuckets":["HSA"],"owners":["Partner A"],"taxSplitSummary":"HSA","sector":"Emerging Markets ETF/Fund","taxBucketGroups":["Roth+HSA"]},{"symbol":"GETGX","displayName":"Victory Sycamore Established Value Fund","theme":"US Mid-Cap Value","assetClass":"ETF/Fund","isCash":false,"shares":750,"price":40,"marketValue":30000,"costBasis":26250,"unrealizedPnL":3750,"weightPct":0.0214,"taxSplit":{"401k_PreTax":30000},"ownerSplit":{"Partner B":30000},"accounts":[{"owner":"Partner B","taxBucket":"401k_PreTax","institution":"ADP","accountLabel":"Partner B ADP 401k","shares":750,"price":40,"marketValue":30000,"costBasis":26250,"unrealizedPnL":3750,"weightPct":0.0214,"source":"manual","taxBucketGroup":"401k (incl. SDBA)"}],"unrealizedPnLPct":0.1429,"taxBuckets":["401k_PreTax"],"owners":["Partner B"],"taxSplitSummary":"401k_PreTax","sector":"US Mid-Cap Value Fund","taxBucketGroups":["401k (incl. SDBA)"]},{"symbol":"PONAX","displayName":"PIMCO Income Fund - Class A","theme":"Fixed Income","assetClass":"Fixed Income","isCash":false,"shares":2400,"price":10.5,"marketValue":25200,"costBasis":24960,"unrealizedPnL":240,"weightPct":0.018,"taxSplit":{"401k_PreTax":25200},"ownerSplit":{"Partner B":25200},"accounts":[{"owner":"Partner B","taxBucket":"401k_PreTax","institution":"ADP","accountLabel":"Partner B ADP 401k","shares":2400,"price":10.5,"marketValue":25200,"costBasis":24960,"unrealizedPnL":240,"weightPct":0.018,"source":"manual","taxBucketGroup":"401k (incl. SDBA)"}],"unrealizedPnLPct":0.0096,"taxBuckets":["401k_PreTax"],"owners":["Partner B"],"taxSplitSummary":"401k_PreTax","sector":"Fixed Income","taxBucketGroups":["401k (incl. SDBA)"]}],"accountRows":[{"symbol":"VTI","displayName":"Vanguard Total Stock Market ETF","theme":"US Broad Market","assetClass":"ETF/Fund","isCash":false,"owner":"Partner A","taxBucket":"Taxable","institution":"Interactive Brokers","accountLabel":"Partner A Taxable IBKR","shares":1100,"price":295,"marketValue":324500,"costBasis":248000,"unrealizedPnL":76500,"unrealizedPnLPct":0.3085,"weightPct":0.2318,"source":"snaptrade","sector":"US Broad Market","taxBucketGroup":"Taxable"},{"symbol":"JPST","displayName":"JPMorgan Ultra-Short Income ETF","theme":"Cash","assetClass":"Cash/MMF","isCash":true,"owner":"Partner A","taxBucket":"SDBA","institution":"Charles Schwab","accountLabel":"Partner A Schwab SDBA 401k","shares":3600,"price":50,"marketValue":180000,"costBasis":180360,"unrealizedPnL":-360,"unrealizedPnLPct":-0.002,"weightPct":0.1286,"source":"snaptrade","sector":"Cash & Money Market","taxBucketGroup":"401k (incl. SDBA)"},{"symbol":"BRK.B","displayName":"Berkshire Hathaway Inc. Class B","theme":"Berkshire","assetClass":"Equity","isCash":false,"owner":"Partner A","taxBucket":"SDBA","institution":"Charles Schwab","accountLabel":"Partner A Schwab SDBA 401k","shares":320,"price":465,"marketValue":148800,"costBasis":112000,"unrealizedPnL":36800,"unrealizedPnLPct":0.3286,"weightPct":0.1063,"source":"snaptrade","sector":"Financials","taxBucketGroup":"401k (incl. SDBA)"},{"symbol":"GOOG","displayName":"Alphabet Inc. Class C (Vested RSUs)","theme":"Alphabet","assetClass":"Equity","isCash":false,"owner":"Partner A","taxBucket":"Taxable","institution":"Equity Plan","accountLabel":"Partner A Equity Plan (RSUs)","shares":420,"price":285,"marketValue":119700,"costBasis":88200,"unrealizedPnL":31500,"unrealizedPnLPct":0.3571,"weightPct":0.0855,"source":"manual","sector":"Communication Services","taxBucketGroup":"Taxable"},{"symbol":"MSFT","displayName":"Microsoft Corporation","theme":"Cloud & AI","assetClass":"Equity","isCash":false,"owner":"Partner B","taxBucket":"Taxable","institution":"Interactive Brokers","accountLabel":"Partner B Taxable IBKR","shares":220,"price":440,"marketValue":96800,"costBasis":72600,"unrealizedPnL":24200,"unrealizedPnLPct":0.3333,"weightPct":0.0691,"source":"snaptrade","sector":"Technology","taxBucketGroup":"Taxable"},{"symbol":"PROSY","displayName":"Prosus N.V. ADR","theme":"Global Internet","assetClass":"Equity","isCash":false,"owner":"Partner B","taxBucket":"Roth","institution":"Charles Schwab","accountLabel":"Partner B Schwab Roth IRA","shares":12000,"price":7.5,"marketValue":90000,"costBasis":81600,"unrealizedPnL":8400,"unrealizedPnLPct":0.1029,"weightPct":0.0643,"source":"snaptrade","sector":"Communication Services","taxBucketGroup":"Roth+HSA"},{"symbol":"VFWSX","displayName":"Vanguard FTSE All-World ex-US Index Instl","theme":"International Equity","assetClass":"ETF/Fund","isCash":false,"owner":"Partner B","taxBucket":"401k_PreTax","institution":"Voya","accountLabel":"Partner B Voya 401k","shares":520,"price":150,"marketValue":78000,"costBasis":65000,"unrealizedPnL":13000,"unrealizedPnLPct":0.2,"weightPct":0.0557,"source":"manual","sector":"International Equity Fund","taxBucketGroup":"401k (incl. SDBA)"},{"symbol":"PIMIX","displayName":"PIMCO Income Fund Institutional Class","theme":"Cash","assetClass":"Cash/MMF","isCash":true,"owner":"Partner A","taxBucket":"401k_PreTax","institution":"Vanguard","accountLabel":"Partner A Vanguard 401k","shares":7000,"price":10.5,"marketValue":73500,"costBasis":73150,"unrealizedPnL":350,"unrealizedPnLPct":0.0048,"weightPct":0.0525,"source":"snaptrade","sector":"Cash & Money Market","taxBucketGroup":"401k (incl. SDBA)"},{"symbol":"GOOGL","displayName":"Alphabet Inc. Class A","theme":"Alphabet","assetClass":"Equity","isCash":false,"owner":"Partner A","taxBucket":"Roth","institution":"Interactive Brokers","accountLabel":"Partner A Roth IBKR","shares":210,"price":290,"marketValue":60900,"costBasis":44100,"unrealizedPnL":16800,"unrealizedPnLPct":0.381,"weightPct":0.0435,"source":"snaptrade","sector":"Communication Services","taxBucketGroup":"Roth+HSA"},{"symbol":"VEMIX","displayName":"Vanguard Emerging Markets Stock Index Instl","theme":"Emerging Markets","assetClass":"ETF/Fund","isCash":false,"owner":"Partner A","taxBucket":"HSA","institution":"HealthEquity","accountLabel":"HealthEquity HSA","shares":1800,"price":33,"marketValue":59400,"costBasis":51000,"unrealizedPnL":8400,"unrealizedPnLPct":0.1647,"weightPct":0.0424,"source":"manual","sector":"Emerging Markets ETF/Fund","taxBucketGroup":"Roth+HSA"},{"symbol":"CASH","displayName":"Cash & Settlement","theme":"Cash","assetClass":"Cash/MMF","isCash":true,"owner":"Partner A","taxBucket":"SDBA","institution":"Charles Schwab","accountLabel":"Partner A Schwab SDBA 401k","shares":48200,"price":1,"marketValue":48200,"costBasis":48200,"unrealizedPnL":0,"unrealizedPnLPct":0,"weightPct":0.0344,"source":"snaptrade","sector":"Cash & Money Market","taxBucketGroup":"401k (incl. SDBA)"},{"symbol":"JPST","displayName":"JPMorgan Ultra-Short Income ETF","theme":"Cash","assetClass":"Cash/MMF","isCash":true,"owner":"Partner B","taxBucket":"Roth","institution":"Charles Schwab","accountLabel":"Partner B Schwab Roth IRA","shares":900,"price":50,"marketValue":45000,"costBasis":45180,"unrealizedPnL":-180,"unrealizedPnLPct":-0.004,"weightPct":0.0321,"source":"snaptrade","sector":"Cash & Money Market","taxBucketGroup":"Roth+HSA"},{"symbol":"GETGX","displayName":"Victory Sycamore Established Value Fund","theme":"US Mid-Cap Value","assetClass":"ETF/Fund","isCash":false,"owner":"Partner B","taxBucket":"401k_PreTax","institution":"ADP","accountLabel":"Partner B ADP 401k","shares":750,"price":40,"marketValue":30000,"costBasis":26250,"unrealizedPnL":3750,"unrealizedPnLPct":0.1429,"weightPct":0.0214,"source":"manual","sector":"US Mid-Cap Value Fund","taxBucketGroup":"401k (incl. SDBA)"},{"symbol":"PONAX","displayName":"PIMCO Income Fund - Class A","theme":"Fixed Income","assetClass":"Fixed Income","isCash":false,"owner":"Partner B","taxBucket":"401k_PreTax","institution":"ADP","accountLabel":"Partner B ADP 401k","shares":2400,"price":10.5,"marketValue":25200,"costBasis":24960,"unrealizedPnL":240,"unrealizedPnLPct":0.0096,"weightPct":0.018,"source":"manual","sector":"Fixed Income","taxBucketGroup":"401k (incl. SDBA)"},{"symbol":"CASH","displayName":"Cash & Settlement","theme":"Cash","assetClass":"Cash/MMF","isCash":true,"owner":"Partner A","taxBucket":"Taxable","institution":"Interactive Brokers","accountLabel":"Partner A Taxable IBKR","shares":20000,"price":1,"marketValue":20000,"costBasis":20000,"unrealizedPnL":0,"unrealizedPnLPct":0,"weightPct":0.0143,"source":"snaptrade","sector":"Cash & Money Market","taxBucketGroup":"Taxable"}],"byTheme":[{"theme":"Cash","marketValue":366700,"costBasis":366890,"unrealizedPnL":-190,"weightPct":0.2619,"tickers":["JPST","PIMIX","CASH"],"isCash":true},{"theme":"US Broad Market","marketValue":324500,"costBasis":248000,"unrealizedPnL":76500,"weightPct":0.2318,"tickers":["VTI"],"isCash":false},{"theme":"Alphabet","marketValue":180600,"costBasis":132300,"unrealizedPnL":48300,"weightPct":0.129,"tickers":["GOOG","GOOGL"],"isCash":false},{"theme":"Berkshire","marketValue":148800,"costBasis":112000,"unrealizedPnL":36800,"weightPct":0.1063,"tickers":["BRK.B"],"isCash":false},{"theme":"Cloud & AI","marketValue":96800,"costBasis":72600,"unrealizedPnL":24200,"weightPct":0.0691,"tickers":["MSFT"],"isCash":false},{"theme":"Global Internet","marketValue":90000,"costBasis":81600,"unrealizedPnL":8400,"weightPct":0.0643,"tickers":["PROSY"],"isCash":false},{"theme":"International Equity","marketValue":78000,"costBasis":65000,"unrealizedPnL":13000,"weightPct":0.0557,"tickers":["VFWSX"],"isCash":false},{"theme":"Emerging Markets","marketValue":59400,"costBasis":51000,"unrealizedPnL":8400,"weightPct":0.0424,"tickers":["VEMIX"],"isCash":false},{"theme":"US Mid-Cap Value","marketValue":30000,"costBasis":26250,"unrealizedPnL":3750,"weightPct":0.0214,"tickers":["GETGX"],"isCash":false},{"theme":"Fixed Income","marketValue":25200,"costBasis":24960,"unrealizedPnL":240,"weightPct":0.018,"tickers":["PONAX"],"isCash":false}],"byAssetClass":[{"assetClass":"Equity","marketValue":516200,"weightPct":0.3687,"count":5},{"assetClass":"ETF/Fund","marketValue":491900,"weightPct":0.3514,"count":4},{"assetClass":"Cash/MMF","marketValue":366700,"weightPct":0.2619,"count":3},{"assetClass":"Fixed Income","marketValue":25200,"weightPct":0.018,"count":1}],"topConcentration":{"holdingCount":13,"nonCashCount":10,"themeCount":9,"top1Symbol":"VTI","top1Pct":0.2318,"top5Pct":0.557,"top10Pct":0.738,"topTheme":"US Broad Market","topThemePct":0.2318},"cashPct":0.2619,"accountCount":10,"bySector":[{"sector":"Cash & Money Market","marketValue":366700,"costBasis":366890,"unrealizedPnL":-190,"weightPct":0.2619,"tickers":["JPST","PIMIX","CASH"],"isCash":true},{"sector":"US Broad Market","marketValue":324500,"costBasis":248000,"unrealizedPnL":76500,"weightPct":0.2318,"tickers":["VTI"],"isCash":false},{"sector":"Communication Services","marketValue":270600,"costBasis":213900,"unrealizedPnL":56700,"weightPct":0.1933,"tickers":["GOOG","PROSY","GOOGL"],"isCash":false},{"sector":"Financials","marketValue":148800,"costBasis":112000,"unrealizedPnL":36800,"weightPct":0.1063,"tickers":["BRK.B"],"isCash":false},{"sector":"Technology","marketValue":96800,"costBasis":72600,"unrealizedPnL":24200,"weightPct":0.0691,"tickers":["MSFT"],"isCash":false},{"sector":"International Equity Fund","marketValue":78000,"costBasis":65000,"unrealizedPnL":13000,"weightPct":0.0557,"tickers":["VFWSX"],"isCash":false},{"sector":"Emerging Markets ETF/Fund","marketValue":59400,"costBasis":51000,"unrealizedPnL":8400,"weightPct":0.0424,"tickers":["VEMIX"],"isCash":false},{"sector":"US Mid-Cap Value Fund","marketValue":30000,"costBasis":26250,"unrealizedPnL":3750,"weightPct":0.0214,"tickers":["GETGX"],"isCash":false},{"sector":"Fixed Income","marketValue":25200,"costBasis":24960,"unrealizedPnL":240,"weightPct":0.018,"tickers":["PONAX"],"isCash":false}]},"performance":{"kpis":{"personalIrr":0.1365,"sp500TrBenchmark":0.142,"annualizedAlpha":-0.0055,"portfolioTwr":0.141,"equityOnlyTwr":0.178,"avgCashAllocation":0.245,"kaplanSchoarPme":0.942,"verdict":"CLOSE TO S&P 500","asOf":"2026-12-25","subtitles":{"personalIrr":"","sp500TrBenchmark":"","annualizedAlpha":"","portfolioTwr":"","equityOnlyTwr":"","avgCashAllocation":"","kaplanSchoarPme":"","verdict":"","asOf":""}},"annual":[{"year":"2009","twr":0.245,"irr":0.258,"sp500Tr":0.265,"alpha":-0.007},{"year":"2010","twr":0.168,"irr":0.165,"sp500Tr":0.151,"alpha":0.014},{"year":"2011","twr":0.042,"irr":0.04,"sp500Tr":0.021,"alpha":0.019},{"year":"2012","twr":0.184,"irr":0.181,"sp500Tr":0.16,"alpha":0.021},{"year":"2013","twr":0.275,"irr":0.271,"sp500Tr":0.324,"alpha":-0.053},{"year":"2014","twr":0.132,"irr":0.13,"sp500Tr":0.137,"alpha":-0.007},{"year":"2015","twr":0.025,"irr":0.023,"sp500Tr":0.014,"alpha":0.009},{"year":"2016","twr":0.138,"irr":0.136,"sp500Tr":0.12,"alpha":0.016},{"year":"2017","twr":0.192,"irr":0.19,"sp500Tr":0.218,"alpha":-0.028},{"year":"2018","twr":-0.028,"irr":-0.026,"sp500Tr":-0.044,"alpha":0.018},{"year":"2019","twr":0.262,"irr":0.259,"sp500Tr":0.315,"alpha":-0.056},{"year":"2020","twr":0.165,"irr":0.172,"sp500Tr":0.184,"alpha":-0.012},{"year":"2021","twr":0.215,"irr":0.21,"sp500Tr":0.287,"alpha":-0.077},{"year":"2022","twr":-0.122,"irr":-0.118,"sp500Tr":-0.181,"alpha":0.063},{"year":"2023","twr":0.228,"irr":0.224,"sp500Tr":0.263,"alpha":-0.039},{"year":"2024","twr":0.196,"irr":0.193,"sp500Tr":0.25,"alpha":-0.057},{"year":"2025","twr":0.212,"irr":0.208,"sp500Tr":0.179,"alpha":0.029},{"year":"2026 YTD","twr":0.124,"irr":0.121,"sp500Tr":0.098,"alpha":0.023}],"trailing":[{"period":"YTD","twr":0.124,"irr":0.121,"sp500Tr":0.098,"alpha":0.023},{"period":"1-Year","twr":0.124,"irr":0.121,"sp500Tr":0.098,"alpha":0.023},{"period":"3-Year (Ann.)","twr":0.178,"irr":0.175,"sp500Tr":0.172,"alpha":0.003},{"period":"5-Year (Ann.)","twr":0.118,"irr":0.121,"sp500Tr":0.128,"alpha":-0.007},{"period":"10-Year (Ann.)","twr":0.132,"irr":0.13,"sp500Tr":0.144,"alpha":-0.014},{"period":"2009–2018 (Ann.)","twr":0.139,"irr":0.134,"sp500Tr":0.136,"alpha":-0.002},{"period":"2019–Now (Ann.)","twr":0.144,"irr":0.139,"sp500Tr":0.149,"alpha":-0.01},{"period":"Since 2009 (Ann.)","twr":0.141,"irr":0.1365,"sp500Tr":0.142,"alpha":-0.0055}],"fiveYear":[{"period":"2010–2014","twr":0.159,"irr":0.156,"sp500Tr":0.154,"alpha":0.002,"cumPortfolio":1.091,"cumSp500Tr":1.046,"verdict":"BEAT S&P 500","status":"Full 5 Years"},{"period":"2015–2019","twr":0.113,"irr":0.112,"sp500Tr":0.118,"alpha":-0.006,"cumPortfolio":0.708,"cumSp500Tr":0.746,"verdict":"TRAILED S&P 500","status":"Full 5 Years"},{"period":"2020–2024","twr":0.128,"irr":0.13,"sp500Tr":0.146,"alpha":-0.016,"cumPortfolio":0.826,"cumSp500Tr":0.976,"verdict":"TRAILED S&P 500","status":"Full 5 Years"},{"period":"2025–2029 (In Prog.)","twr":0.167,"irr":0.164,"sp500Tr":0.138,"alpha":0.026,"cumPortfolio":0.362,"cumSp500Tr":0.295,"verdict":"BEAT S&P 500","status":"Thru 2026-12-25"}],"monthlySeries":[{"date":"2009-01-30","portfolioValue":15207,"spCfValue":15682,"portfolioCumPct":0.0184,"spCumPct":0.0198,"cashPct":0.2318,"netExtCf":0,"irxPct":0.15,"cashCumPct":0.0001},{"date":"2009-02-28","portfolioValue":16491,"spCfValue":17027,"portfolioCumPct":0.0372,"spCumPct":0.04,"cashPct":0.2426,"netExtCf":0,"irxPct":0.15,"cashCumPct":0.0002},{"date":"2009-03-30","portfolioValue":17799,"spCfValue":18398,"portfolioCumPct":0.0563,"spCumPct":0.0605,"cashPct":0.2513,"netExtCf":0,"irxPct":0.15,"cashCumPct":0.0004},{"date":"2009-04-30","portfolioValue":19131,"spCfValue":19796,"portfolioCumPct":0.0758,"spCumPct":0.0815,"cashPct":0.2573,"netExtCf":0,"irxPct":0.15,"cashCumPct":0.0005},{"date":"2009-05-30","portfolioValue":20488,"spCfValue":21222,"portfolioCumPct":0.0956,"spCumPct":0.1029,"cashPct":0.2599,"netExtCf":0,"irxPct":0.15,"cashCumPct":0.0006},{"date":"2009-06-30","portfolioValue":21869,"spCfValue":22675,"portfolioCumPct":0.1158,"spCumPct":0.1247,"cashPct":0.259,"netExtCf":0,"irxPct":0.15,"cashCumPct":0.0007},{"date":"2009-07-30","portfolioValue":23276,"spCfValue":24158,"portfolioCumPct":0.1364,"spCumPct":0.147,"cashPct":0.2545,"netExtCf":0,"irxPct":0.15,"cashCumPct":0.0009},{"date":"2009-08-30","portfolioValue":24709,"spCfValue":25670,"portfolioCumPct":0.1573,"spCumPct":0.1697,"cashPct":0.247,"netExtCf":0,"irxPct":0.15,"cashCumPct":0.001},{"date":"2009-09-30","portfolioValue":26169,"spCfValue":27213,"portfolioCumPct":0.1786,"spCumPct":0.1928,"cashPct":0.2371,"netExtCf":0,"irxPct":0.15,"cashCumPct":0.0011},{"date":"2009-10-30","portfolioValue":27655,"spCfValue":28785,"portfolioCumPct":0.2003,"spCumPct":0.2164,"cashPct":0.2256,"netExtCf":0,"irxPct":0.15,"cashCumPct":0.0012},{"date":"2009-11-30","portfolioValue":29169,"spCfValue":30389,"portfolioCumPct":0.2225,"spCumPct":0.2405,"cashPct":0.2137,"netExtCf":0,"irxPct":0.15,"cashCumPct":0.0014},{"date":"2009-12-30","portfolioValue":30711,"spCfValue":32024,"portfolioCumPct":0.245,"spCumPct":0.265,"cashPct":0.2023,"netExtCf":0,"irxPct":0.15,"cashCumPct":0.0015},{"date":"2010-01-30","portfolioValue":32115,"spCfValue":33436,"portfolioCumPct":0.2612,"spCumPct":0.2799,"cashPct":0.2537,"netExtCf":0,"irxPct":0.14,"cashCumPct":0.0016},{"date":"2010-02-28","portfolioValue":33537,"spCfValue":34864,"portfolioCumPct":0.2776,"spCumPct":0.295,"cashPct":0.2585,"netExtCf":0,"irxPct":0.14,"cashCumPct":0.0017},{"date":"2010-03-30","portfolioValue":34978,"spCfValue":36309,"portfolioCumPct":0.2943,"spCumPct":0.3103,"cashPct":0.26,"netExtCf":0,"irxPct":0.14,"cashCumPct":0.0019},{"date":"2010-04-30","portfolioValue":36437,"spCfValue":37772,"portfolioCumPct":0.3111,"spCumPct":0.3257,"cashPct":0.2579,"netExtCf":0,"irxPct":0.14,"cashCumPct":0.002},{"date":"2010-05-30","portfolioValue":37916,"spCfValue":39251,"portfolioCumPct":0.3282,"spCumPct":0.3413,"cashPct":0.2523,"netExtCf":0,"irxPct":0.14,"cashCumPct":0.0021},{"date":"2010-06-30","portfolioValue":39414,"spCfValue":40748,"portfolioCumPct":0.3455,"spCumPct":0.3572,"cashPct":0.2439,"netExtCf":0,"irxPct":0.14,"cashCumPct":0.0022},{"date":"2010-07-30","portfolioValue":40932,"spCfValue":42262,"portfolioCumPct":0.363,"spCumPct":0.3731,"cashPct":0.2334,"netExtCf":0,"irxPct":0.14,"cashCumPct":0.0023},{"date":"2010-08-30","portfolioValue":42469,"spCfValue":43795,"portfolioCumPct":0.3808,"spCumPct":0.3893,"cashPct":0.2217,"netExtCf":0,"irxPct":0.14,"cashCumPct":0.0024},{"date":"2010-09-30","portfolioValue":44026,"spCfValue":45345,"portfolioCumPct":0.3988,"spCumPct":0.4057,"cashPct":0.2098,"netExtCf":0,"irxPct":0.14,"cashCumPct":0.0026},{"date":"2010-10-30","portfolioValue":45603,"spCfValue":46914,"portfolioCumPct":0.417,"spCumPct":0.4223,"cashPct":0.1988,"netExtCf":0,"irxPct":0.14,"cashCumPct":0.0027},{"date":"2010-11-30","portfolioValue":47202,"spCfValue":48501,"portfolioCumPct":0.4355,"spCumPct":0.4391,"cashPct":0.1897,"netExtCf":0,"irxPct":0.14,"cashCumPct":0.0028},{"date":"2010-12-30","portfolioValue":48820,"spCfValue":50107,"portfolioCumPct":0.4542,"spCumPct":0.456,"cashPct":0.1834,"netExtCf":0,"irxPct":0.14,"cashCumPct":0.0029},{"date":"2011-01-30","portfolioValue":49992,"spCfValue":51228,"portfolioCumPct":0.4592,"spCumPct":0.4585,"cashPct":0.2597,"netExtCf":0,"irxPct":0.05,"cashCumPct":0.0029},{"date":"2011-02-28","portfolioValue":51168,"spCfValue":52351,"portfolioCumPct":0.4642,"spCumPct":0.4611,"cashPct":0.2564,"netExtCf":0,"irxPct":0.05,"cashCumPct":0.003},{"date":"2011-03-30","portfolioValue":52348,"spCfValue":53476,"portfolioCumPct":0.4692,"spCumPct":0.4636,"cashPct":0.2498,"netExtCf":0,"irxPct":0.05,"cashCumPct":0.003},{"date":"2011-04-30","portfolioValue":53532,"spCfValue":54603,"portfolioCumPct":0.4742,"spCumPct":0.4661,"cashPct":0.2406,"netExtCf":0,"irxPct":0.05,"cashCumPct":0.0031},{"date":"2011-05-30","portfolioValue":54720,"spCfValue":55732,"portfolioCumPct":0.4793,"spCumPct":0.4687,"cashPct":0.2296,"netExtCf":0,"irxPct":0.05,"cashCumPct":0.0031},{"date":"2011-06-30","portfolioValue":55912,"spCfValue":56862,"portfolioCumPct":0.4844,"spCumPct":0.4712,"cashPct":0.2177,"netExtCf":0,"irxPct":0.05,"cashCumPct":0.0032},{"date":"2011-07-30","portfolioValue":57108,"spCfValue":57995,"portfolioCumPct":0.4895,"spCumPct":0.4738,"cashPct":0.206,"netExtCf":0,"irxPct":0.05,"cashCumPct":0.0032},{"date":"2011-08-30","portfolioValue":58308,"spCfValue":59130,"portfolioCumPct":0.4946,"spCumPct":0.4763,"cashPct":0.1955,"netExtCf":0,"irxPct":0.05,"cashCumPct":0.0032},{"date":"2011-09-30","portfolioValue":59512,"spCfValue":60267,"portfolioCumPct":0.4997,"spCumPct":0.4789,"cashPct":0.1873,"netExtCf":0,"irxPct":0.05,"cashCumPct":0.0033},{"date":"2011-10-30","portfolioValue":60721,"spCfValue":61405,"portfolioCumPct":0.5049,"spCumPct":0.4815,"cashPct":0.1819,"netExtCf":0,"irxPct":0.05,"cashCumPct":0.0033},{"date":"2011-11-30","portfolioValue":61934,"spCfValue":62546,"portfolioCumPct":0.51,"spCumPct":0.484,"cashPct":0.18,"netExtCf":0,"irxPct":0.05,"cashCumPct":0.0034},{"date":"2011-12-30","portfolioValue":63150,"spCfValue":63689,"portfolioCumPct":0.5152,"spCumPct":0.4866,"cashPct":0.1816,"netExtCf":0,"irxPct":0.05,"cashCumPct":0.0034},{"date":"2012-01-30","portfolioValue":65049,"spCfValue":65516,"portfolioCumPct":0.5367,"spCumPct":0.5051,"cashPct":0.247,"netExtCf":0,"irxPct":0.09,"cashCumPct":0.0035},{"date":"2012-02-28","portfolioValue":66976,"spCfValue":67365,"portfolioCumPct":0.5585,"spCumPct":0.5238,"cashPct":0.2371,"netExtCf":0,"irxPct":0.09,"cashCumPct":0.0036},{"date":"2012-03-30","portfolioValue":68929,"spCfValue":69238,"portfolioCumPct":0.5806,"spCumPct":0.5428,"cashPct":0.2256,"netExtCf":0,"irxPct":0.09,"cashCumPct":0.0036},{"date":"2012-04-30","portfolioValue":70910,"spCfValue":71134,"portfolioCumPct":0.603,"spCumPct":0.562,"cashPct":0.2137,"netExtCf":0,"irxPct":0.09,"cashCumPct":0.0037},{"date":"2012-05-30","portfolioValue":72919,"spCfValue":73053,"portfolioCumPct":0.6257,"spCumPct":0.5814,"cashPct":0.2023,"netExtCf":0,"irxPct":0.09,"cashCumPct":0.0038},{"date":"2012-06-30","portfolioValue":74957,"spCfValue":74996,"portfolioCumPct":0.6488,"spCumPct":0.6011,"cashPct":0.1925,"netExtCf":0,"irxPct":0.09,"cashCumPct":0.0039},{"date":"2012-07-30","portfolioValue":77023,"spCfValue":76964,"portfolioCumPct":0.6721,"spCumPct":0.621,"cashPct":0.1851,"netExtCf":0,"irxPct":0.09,"cashCumPct":0.0039},{"date":"2012-08-30","portfolioValue":79119,"spCfValue":78956,"portfolioCumPct":0.6958,"spCumPct":0.6412,"cashPct":0.1809,"netExtCf":0,"irxPct":0.09,"cashCumPct":0.004},{"date":"2012-09-30","portfolioValue":81245,"spCfValue":80973,"portfolioCumPct":0.7199,"spCumPct":0.6616,"cashPct":0.1802,"netExtCf":0,"irxPct":0.09,"cashCumPct":0.0041},{"date":"2012-10-30","portfolioValue":83400,"spCfValue":83014,"portfolioCumPct":0.7442,"spCumPct":0.6823,"cashPct":0.183,"netExtCf":0,"irxPct":0.09,"cashCumPct":0.0042},{"date":"2012-11-30","portfolioValue":85587,"spCfValue":85082,"portfolioCumPct":0.769,"spCumPct":0.7032,"cashPct":0.1891,"netExtCf":0,"irxPct":0.09,"cashCumPct":0.0042},{"date":"2012-12-30","portfolioValue":87803,"spCfValue":87175,"portfolioCumPct":0.794,"spCumPct":0.7244,"cashPct":0.198,"netExtCf":0,"irxPct":0.09,"cashCumPct":0.0043},{"date":"2013-01-30","portfolioValue":90604,"spCfValue":90272,"portfolioCumPct":0.8307,"spCumPct":0.7653,"cashPct":0.2217,"netExtCf":0,"irxPct":0.06,"cashCumPct":0.0044},{"date":"2013-02-28","portfolioValue":93461,"spCfValue":93443,"portfolioCumPct":0.8682,"spCumPct":0.807,"cashPct":0.2098,"netExtCf":0,"irxPct":0.06,"cashCumPct":0.0044},{"date":"2013-03-30","portfolioValue":96376,"spCfValue":96688,"portfolioCumPct":0.9064,"spCumPct":0.8498,"cashPct":0.1988,"netExtCf":0,"irxPct":0.06,"cashCumPct":0.0045},{"date":"2013-04-30","portfolioValue":99351,"spCfValue":100010,"portfolioCumPct":0.9454,"spCumPct":0.8936,"cashPct":0.1897,"netExtCf":0,"irxPct":0.06,"cashCumPct":0.0045},{"date":"2013-05-30","portfolioValue":102387,"spCfValue":103411,"portfolioCumPct":0.9852,"spCumPct":0.9384,"cashPct":0.1834,"netExtCf":0,"irxPct":0.06,"cashCumPct":0.0046},{"date":"2013-06-30","portfolioValue":105485,"spCfValue":106892,"portfolioCumPct":1.0258,"spCumPct":0.9842,"cashPct":0.1803,"netExtCf":0,"irxPct":0.06,"cashCumPct":0.0046},{"date":"2013-07-30","portfolioValue":108647,"spCfValue":110456,"portfolioCumPct":1.0672,"spCumPct":1.0312,"cashPct":0.1807,"netExtCf":0,"irxPct":0.06,"cashCumPct":0.0047},{"date":"2013-08-30","portfolioValue":111873,"spCfValue":114104,"portfolioCumPct":1.1095,"spCumPct":1.0793,"cashPct":0.1847,"netExtCf":0,"irxPct":0.06,"cashCumPct":0.0047},{"date":"2013-09-30","portfolioValue":115165,"spCfValue":117838,"portfolioCumPct":1.1526,"spCumPct":1.1285,"cashPct":0.1918,"netExtCf":0,"irxPct":0.06,"cashCumPct":0.0048},{"date":"2013-10-30","portfolioValue":118524,"spCfValue":121661,"portfolioCumPct":1.1966,"spCumPct":1.1788,"cashPct":0.2014,"netExtCf":0,"irxPct":0.06,"cashCumPct":0.0048},{"date":"2013-11-30","portfolioValue":121953,"spCfValue":125574,"portfolioCumPct":1.2416,"spCumPct":1.2304,"cashPct":0.2127,"netExtCf":0,"irxPct":0.06,"cashCumPct":0.0049},{"date":"2013-12-30","portfolioValue":125451,"spCfValue":129580,"portfolioCumPct":1.2874,"spCumPct":1.2832,"cashPct":0.2247,"netExtCf":0,"irxPct":0.06,"cashCumPct":0.0049},{"date":"2014-01-30","portfolioValue":127758,"spCfValue":132008,"portfolioCumPct":1.3112,"spCumPct":1.3077,"cashPct":0.1955,"netExtCf":0,"irxPct":0.03,"cashCumPct":0.0049},{"date":"2014-02-28","portfolioValue":130089,"spCfValue":134462,"portfolioCumPct":1.3352,"spCumPct":1.3326,"cashPct":0.1873,"netExtCf":0,"irxPct":0.03,"cashCumPct":0.005},{"date":"2014-03-30","portfolioValue":132444,"spCfValue":136943,"portfolioCumPct":1.3594,"spCumPct":1.3576,"cashPct":0.1819,"netExtCf":0,"irxPct":0.03,"cashCumPct":0.005},{"date":"2014-04-30","portfolioValue":134823,"spCfValue":139450,"portfolioCumPct":1.3839,"spCumPct":1.383,"cashPct":0.18,"netExtCf":0,"irxPct":0.03,"cashCumPct":0.005},{"date":"2014-05-30","portfolioValue":137228,"spCfValue":141984,"portfolioCumPct":1.4087,"spCumPct":1.4086,"cashPct":0.1816,"netExtCf":0,"irxPct":0.03,"cashCumPct":0.005},{"date":"2014-06-30","portfolioValue":139657,"spCfValue":144546,"portfolioCumPct":1.4337,"spCumPct":1.4345,"cashPct":0.1867,"netExtCf":0,"irxPct":0.03,"cashCumPct":0.0051},{"date":"2014-07-30","portfolioValue":142112,"spCfValue":147135,"portfolioCumPct":1.459,"spCumPct":1.4607,"cashPct":0.1947,"netExtCf":0,"irxPct":0.03,"cashCumPct":0.0051},{"date":"2014-08-30","portfolioValue":144592,"spCfValue":149752,"portfolioCumPct":1.4845,"spCumPct":1.4872,"cashPct":0.205,"netExtCf":0,"irxPct":0.03,"cashCumPct":0.0051},{"date":"2014-09-30","portfolioValue":147097,"spCfValue":152397,"portfolioCumPct":1.5103,"spCumPct":1.514,"cashPct":0.2167,"netExtCf":0,"irxPct":0.03,"cashCumPct":0.0051},{"date":"2014-10-30","portfolioValue":149629,"spCfValue":155070,"portfolioCumPct":1.5364,"spCumPct":1.541,"cashPct":0.2286,"netExtCf":0,"irxPct":0.03,"cashCumPct":0.0052},{"date":"2014-11-30","portfolioValue":152187,"spCfValue":157772,"portfolioCumPct":1.5627,"spCumPct":1.5683,"cashPct":0.2398,"netExtCf":0,"irxPct":0.03,"cashCumPct":0.0052},{"date":"2014-12-30","portfolioValue":154772,"spCfValue":160504,"portfolioCumPct":1.5893,"spCumPct":1.596,"cashPct":0.2492,"netExtCf":0,"irxPct":0.03,"cashCumPct":0.0052},{"date":"2015-01-30","portfolioValue":156875,"spCfValue":162529,"portfolioCumPct":1.5947,"spCumPct":1.599,"cashPct":0.1809,"netExtCf":0,"irxPct":0.05,"cashCumPct":0.0053},{"date":"2015-02-28","portfolioValue":158984,"spCfValue":164556,"portfolioCumPct":1.6,"spCumPct":1.602,"cashPct":0.1802,"netExtCf":0,"irxPct":0.05,"cashCumPct":0.0053},{"date":"2015-03-30","portfolioValue":161096,"spCfValue":166585,"portfolioCumPct":1.6054,"spCumPct":1.605,"cashPct":0.183,"netExtCf":0,"irxPct":0.05,"cashCumPct":0.0053},{"date":"2015-04-30","portfolioValue":163213,"spCfValue":168617,"portfolioCumPct":1.6107,"spCumPct":1.608,"cashPct":0.1891,"netExtCf":0,"irxPct":0.05,"cashCumPct":0.0054},{"date":"2015-05-30","portfolioValue":165334,"spCfValue":170650,"portfolioCumPct":1.6161,"spCumPct":1.611,"cashPct":0.198,"netExtCf":0,"irxPct":0.05,"cashCumPct":0.0054},{"date":"2015-06-30","portfolioValue":167460,"spCfValue":172687,"portfolioCumPct":1.6215,"spCumPct":1.6141,"cashPct":0.2088,"netExtCf":0,"irxPct":0.05,"cashCumPct":0.0055},{"date":"2015-07-30","portfolioValue":169590,"spCfValue":174726,"portfolioCumPct":1.6269,"spCumPct":1.6171,"cashPct":0.2207,"netExtCf":0,"irxPct":0.05,"cashCumPct":0.0055},{"date":"2015-08-30","portfolioValue":171724,"spCfValue":176767,"portfolioCumPct":1.6323,"spCumPct":1.6201,"cashPct":0.2325,"netExtCf":0,"irxPct":0.05,"cashCumPct":0.0055},{"date":"2015-09-30","portfolioValue":173863,"spCfValue":178810,"portfolioCumPct":1.6377,"spCumPct":1.6232,"cashPct":0.2431,"netExtCf":0,"irxPct":0.05,"cashCumPct":0.0056},{"date":"2015-10-30","portfolioValue":176006,"spCfValue":180856,"portfolioCumPct":1.6432,"spCumPct":1.6262,"cashPct":0.2517,"netExtCf":0,"irxPct":0.05,"cashCumPct":0.0056},{"date":"2015-11-30","portfolioValue":178154,"spCfValue":182904,"portfolioCumPct":1.6486,"spCumPct":1.6293,"cashPct":0.2575,"netExtCf":0,"irxPct":0.05,"cashCumPct":0.0057},{"date":"2015-12-30","portfolioValue":180305,"spCfValue":184955,"portfolioCumPct":1.6541,"spCumPct":1.6323,"cashPct":0.2599,"netExtCf":0,"irxPct":0.05,"cashCumPct":0.0057},{"date":"2016-01-30","portfolioValue":184043,"spCfValue":188548,"portfolioCumPct":1.6828,"spCumPct":1.6573,"cashPct":0.1847,"netExtCf":0,"irxPct":0.32,"cashCumPct":0.006},{"date":"2016-02-28","portfolioValue":187822,"spCfValue":192176,"portfolioCumPct":1.7119,"spCumPct":1.6825,"cashPct":0.1918,"netExtCf":0,"irxPct":0.32,"cashCumPct":0.0062},{"date":"2016-03-30","portfolioValue":191641,"spCfValue":195838,"portfolioCumPct":1.7412,"spCumPct":1.7079,"cashPct":0.2014,"netExtCf":0,"irxPct":0.32,"cashCumPct":0.0065},{"date":"2016-04-30","portfolioValue":195502,"spCfValue":199535,"portfolioCumPct":1.7709,"spCumPct":1.7336,"cashPct":0.2127,"netExtCf":0,"irxPct":0.32,"cashCumPct":0.0068},{"date":"2016-05-30","portfolioValue":199405,"spCfValue":203267,"portfolioCumPct":1.8009,"spCumPct":1.7596,"cashPct":0.2247,"netExtCf":0,"irxPct":0.32,"cashCumPct":0.0071},{"date":"2016-06-30","portfolioValue":203349,"spCfValue":207034,"portfolioCumPct":1.8313,"spCumPct":1.7858,"cashPct":0.2362,"netExtCf":0,"irxPct":0.32,"cashCumPct":0.0073},{"date":"2016-07-30","portfolioValue":207337,"spCfValue":210838,"portfolioCumPct":1.8619,"spCumPct":1.8122,"cashPct":0.2463,"netExtCf":0,"irxPct":0.32,"cashCumPct":0.0076},{"date":"2016-08-30","portfolioValue":211367,"spCfValue":214677,"portfolioCumPct":1.8929,"spCumPct":1.8389,"cashPct":0.254,"netExtCf":0,"irxPct":0.32,"cashCumPct":0.0079},{"date":"2016-09-30","portfolioValue":215442,"spCfValue":218552,"portfolioCumPct":1.9243,"spCumPct":1.8658,"cashPct":0.2587,"netExtCf":0,"irxPct":0.32,"cashCumPct":0.0081},{"date":"2016-10-30","portfolioValue":219560,"spCfValue":222464,"portfolioCumPct":1.956,"spCumPct":1.893,"cashPct":0.26,"netExtCf":0,"irxPct":0.32,"cashCumPct":0.0084},{"date":"2016-11-30","portfolioValue":223723,"spCfValue":226414,"portfolioCumPct":1.988,"spCumPct":1.9205,"cashPct":0.2576,"netExtCf":0,"irxPct":0.32,"cashCumPct":0.0087},{"date":"2016-12-30","portfolioValue":227932,"spCfValue":230401,"portfolioCumPct":2.0203,"spCumPct":1.9482,"cashPct":0.2519,"netExtCf":0,"irxPct":0.32,"cashCumPct":0.0089},{"date":"2017-01-30","portfolioValue":233077,"spCfValue":236057,"portfolioCumPct":2.0649,"spCumPct":1.997,"cashPct":0.205,"netExtCf":0,"irxPct":0.94,"cashCumPct":0.0097},{"date":"2017-02-28","portfolioValue":238299,"spCfValue":241807,"portfolioCumPct":2.11,"spCumPct":2.0467,"cashPct":0.2167,"netExtCf":0,"irxPct":0.94,"cashCumPct":0.0105},{"date":"2017-03-30","portfolioValue":243597,"spCfValue":247653,"portfolioCumPct":2.1559,"spCumPct":2.0972,"cashPct":0.2286,"netExtCf":0,"irxPct":0.94,"cashCumPct":0.0113},{"date":"2017-04-30","portfolioValue":248974,"spCfValue":253595,"portfolioCumPct":2.2024,"spCumPct":2.1485,"cashPct":0.2398,"netExtCf":0,"irxPct":0.94,"cashCumPct":0.0121},{"date":"2017-05-30","portfolioValue":254429,"spCfValue":259636,"portfolioCumPct":2.2496,"spCumPct":2.2007,"cashPct":0.2492,"netExtCf":0,"irxPct":0.94,"cashCumPct":0.0129},{"date":"2017-06-30","portfolioValue":259965,"spCfValue":265776,"portfolioCumPct":2.2976,"spCumPct":2.2537,"cashPct":0.2559,"netExtCf":0,"irxPct":0.94,"cashCumPct":0.0137},{"date":"2017-07-30","portfolioValue":265583,"spCfValue":272018,"portfolioCumPct":2.3462,"spCumPct":2.3076,"cashPct":0.2595,"netExtCf":0,"irxPct":0.94,"cashCumPct":0.0145},{"date":"2017-08-30","portfolioValue":271284,"spCfValue":278364,"portfolioCumPct":2.3955,"spCumPct":2.3624,"cashPct":0.2596,"netExtCf":0,"irxPct":0.94,"cashCumPct":0.0152},{"date":"2017-09-30","portfolioValue":277069,"spCfValue":284815,"portfolioCumPct":2.4456,"spCumPct":2.4181,"cashPct":0.2561,"netExtCf":0,"irxPct":0.94,"cashCumPct":0.016},{"date":"2017-10-30","portfolioValue":282939,"spCfValue":291373,"portfolioCumPct":2.4964,"spCumPct":2.4748,"cashPct":0.2494,"netExtCf":0,"irxPct":0.94,"cashCumPct":0.0168},{"date":"2017-11-30","portfolioValue":288895,"spCfValue":298040,"portfolioCumPct":2.5479,"spCumPct":2.5324,"cashPct":0.24,"netExtCf":0,"irxPct":0.94,"cashCumPct":0.0176},{"date":"2017-12-30","portfolioValue":294940,"spCfValue":304817,"portfolioCumPct":2.6002,"spCumPct":2.5909,"cashPct":0.2289,"netExtCf":0,"irxPct":0.94,"cashCumPct":0.0184},{"date":"2018-01-30","portfolioValue":296027,"spCfValue":305515,"portfolioCumPct":2.5917,"spCumPct":2.5774,"cashPct":0.2325,"netExtCf":0,"irxPct":1.94,"cashCumPct":0.02},{"date":"2018-02-28","portfolioValue":297113,"spCfValue":306210,"portfolioCumPct":2.5832,"spCumPct":2.5641,"cashPct":0.2431,"netExtCf":0,"irxPct":1.94,"cashCumPct":0.0217},{"date":"2018-03-30","portfolioValue":298195,"spCfValue":306902,"portfolioCumPct":2.5748,"spCumPct":2.5507,"cashPct":0.2517,"netExtCf":0,"irxPct":1.94,"cashCumPct":0.0233},{"date":"2018-04-30","portfolioValue":299275,"spCfValue":307592,"portfolioCumPct":2.5663,"spCumPct":2.5374,"cashPct":0.2575,"netExtCf":0,"irxPct":1.94,"cashCumPct":0.025},{"date":"2018-05-30","portfolioValue":300353,"spCfValue":308280,"portfolioCumPct":2.5579,"spCumPct":2.5242,"cashPct":0.2599,"netExtCf":0,"irxPct":1.94,"cashCumPct":0.0266},{"date":"2018-06-30","portfolioValue":301428,"spCfValue":308964,"portfolioCumPct":2.5495,"spCumPct":2.511,"cashPct":0.2588,"netExtCf":0,"irxPct":1.94,"cashCumPct":0.0282},{"date":"2018-07-30","portfolioValue":302501,"spCfValue":309646,"portfolioCumPct":2.5411,"spCumPct":2.4979,"cashPct":0.2542,"netExtCf":0,"irxPct":1.94,"cashCumPct":0.0299},{"date":"2018-08-30","portfolioValue":303571,"spCfValue":310326,"portfolioCumPct":2.5327,"spCumPct":2.4848,"cashPct":0.2465,"netExtCf":0,"irxPct":1.94,"cashCumPct":0.0315},{"date":"2018-09-30","portfolioValue":304638,"spCfValue":311004,"portfolioCumPct":2.5244,"spCumPct":2.4717,"cashPct":0.2365,"netExtCf":0,"irxPct":1.94,"cashCumPct":0.0332},{"date":"2018-10-30","portfolioValue":305703,"spCfValue":311678,"portfolioCumPct":2.516,"spCumPct":2.4587,"cashPct":0.225,"netExtCf":0,"irxPct":1.94,"cashCumPct":0.0349},{"date":"2018-11-30","portfolioValue":306765,"spCfValue":312350,"portfolioCumPct":2.5077,"spCumPct":2.4458,"cashPct":0.213,"netExtCf":0,"irxPct":1.94,"cashCumPct":0.0365},{"date":"2018-12-30","portfolioValue":307825,"spCfValue":313020,"portfolioCumPct":2.4994,"spCumPct":2.4329,"cashPct":0.2017,"netExtCf":0,"irxPct":1.94,"cashCumPct":0.0382},{"date":"2019-01-30","portfolioValue":315638,"spCfValue":322083,"portfolioCumPct":2.5679,"spCumPct":2.5121,"cashPct":0.254,"netExtCf":0,"irxPct":2.08,"cashCumPct":0.04},{"date":"2019-02-28","portfolioValue":323603,"spCfValue":331356,"portfolioCumPct":2.6378,"spCumPct":2.5932,"cashPct":0.2587,"netExtCf":0,"irxPct":2.08,"cashCumPct":0.0417},{"date":"2019-03-30","portfolioValue":331724,"spCfValue":340843,"portfolioCumPct":2.709,"spCumPct":2.6761,"cashPct":0.26,"netExtCf":0,"irxPct":2.08,"cashCumPct":0.0435},{"date":"2019-04-30","portfolioValue":340005,"spCfValue":350549,"portfolioCumPct":2.7817,"spCumPct":2.761,"cashPct":0.2576,"netExtCf":0,"irxPct":2.08,"cashCumPct":0.0453},{"date":"2019-05-30","portfolioValue":348448,"spCfValue":360479,"portfolioCumPct":2.8557,"spCumPct":2.8478,"cashPct":0.2519,"netExtCf":0,"irxPct":2.08,"cashCumPct":0.0471},{"date":"2019-06-30","portfolioValue":357055,"spCfValue":370638,"portfolioCumPct":2.9312,"spCumPct":2.9366,"cashPct":0.2434,"netExtCf":0,"irxPct":2.08,"cashCumPct":0.0489},{"date":"2019-07-30","portfolioValue":365832,"spCfValue":381032,"portfolioCumPct":3.0082,"spCumPct":3.0275,"cashPct":0.2328,"netExtCf":0,"irxPct":2.08,"cashCumPct":0.0507},{"date":"2019-08-30","portfolioValue":374780,"spCfValue":391666,"portfolioCumPct":3.0867,"spCumPct":3.1204,"cashPct":0.221,"netExtCf":0,"irxPct":2.08,"cashCumPct":0.0525},{"date":"2019-09-30","portfolioValue":383904,"spCfValue":402544,"portfolioCumPct":3.1667,"spCumPct":3.2155,"cashPct":0.2091,"netExtCf":0,"irxPct":2.08,"cashCumPct":0.0543},{"date":"2019-10-30","portfolioValue":393206,"spCfValue":413674,"portfolioCumPct":3.2483,"spCumPct":3.3128,"cashPct":0.1982,"netExtCf":0,"irxPct":2.08,"cashCumPct":0.0561},{"date":"2019-11-30","portfolioValue":402690,"spCfValue":425062,"portfolioCumPct":3.3315,"spCumPct":3.4124,"cashPct":0.1893,"netExtCf":0,"irxPct":2.08,"cashCumPct":0.058},{"date":"2019-12-30","portfolioValue":412360,"spCfValue":436711,"portfolioCumPct":3.4163,"spCumPct":3.5142,"cashPct":0.1831,"netExtCf":0,"irxPct":2.08,"cashCumPct":0.0598},{"date":"2020-01-30","portfolioValue":420319,"spCfValue":445659,"portfolioCumPct":3.4728,"spCumPct":3.5782,"cashPct":0.2596,"netExtCf":0,"irxPct":0.36,"cashCumPct":0.0601},{"date":"2020-02-28","portfolioValue":428380,"spCfValue":454734,"portfolioCumPct":3.5301,"spCumPct":3.6431,"cashPct":0.2561,"netExtCf":0,"irxPct":0.36,"cashCumPct":0.0604},{"date":"2020-03-30","portfolioValue":436544,"spCfValue":463938,"portfolioCumPct":3.5882,"spCumPct":3.7089,"cashPct":0.2494,"netExtCf":0,"irxPct":0.36,"cashCumPct":0.0607},{"date":"2020-04-30","portfolioValue":444813,"spCfValue":473272,"portfolioCumPct":3.6469,"spCumPct":3.7757,"cashPct":0.24,"netExtCf":0,"irxPct":0.36,"cashCumPct":0.061},{"date":"2020-05-30","portfolioValue":453188,"spCfValue":482738,"portfolioCumPct":3.7064,"spCumPct":3.8434,"cashPct":0.2289,"netExtCf":0,"irxPct":0.36,"cashCumPct":0.0614},{"date":"2020-06-30","portfolioValue":461670,"spCfValue":492338,"portfolioCumPct":3.7667,"spCumPct":3.912,"cashPct":0.217,"netExtCf":0,"irxPct":0.36,"cashCumPct":0.0617},{"date":"2020-07-30","portfolioValue":470260,"spCfValue":502075,"portfolioCumPct":3.8278,"spCumPct":3.9817,"cashPct":0.2053,"netExtCf":0,"irxPct":0.36,"cashCumPct":0.062},{"date":"2020-08-30","portfolioValue":478961,"spCfValue":511949,"portfolioCumPct":3.8896,"spCumPct":4.0523,"cashPct":0.195,"netExtCf":0,"irxPct":0.36,"cashCumPct":0.0623},{"date":"2020-09-30","portfolioValue":487773,"spCfValue":521963,"portfolioCumPct":3.9522,"spCumPct":4.1239,"cashPct":0.1869,"netExtCf":0,"irxPct":0.36,"cashCumPct":0.0626},{"date":"2020-10-30","portfolioValue":496698,"spCfValue":532120,"portfolioCumPct":4.0157,"spCumPct":4.1965,"cashPct":0.1817,"netExtCf":0,"irxPct":0.36,"cashCumPct":0.0629},{"date":"2020-11-30","portfolioValue":505738,"spCfValue":542420,"portfolioCumPct":4.0799,"spCumPct":4.2702,"cashPct":0.18,"netExtCf":0,"irxPct":0.36,"cashCumPct":0.0633},{"date":"2020-12-30","portfolioValue":514893,"spCfValue":552866,"portfolioCumPct":4.145,"spCumPct":4.3449,"cashPct":0.1818,"netExtCf":0,"irxPct":0.36,"cashCumPct":0.0636},{"date":"2021-01-30","portfolioValue":525994,"spCfValue":567372,"portfolioCumPct":4.2291,"spCumPct":4.4584,"cashPct":0.2465,"netExtCf":0,"irxPct":0.05,"cashCumPct":0.0636},{"date":"2021-02-28","portfolioValue":537278,"spCfValue":582186,"portfolioCumPct":4.3147,"spCumPct":4.5744,"cashPct":0.2365,"netExtCf":0,"irxPct":0.05,"cashCumPct":0.0637},{"date":"2021-03-30","portfolioValue":548745,"spCfValue":597314,"portfolioCumPct":4.4016,"spCumPct":4.6929,"cashPct":0.225,"netExtCf":0,"irxPct":0.05,"cashCumPct":0.0637},{"date":"2021-04-30","portfolioValue":560401,"spCfValue":612765,"portfolioCumPct":4.49,"spCumPct":4.8138,"cashPct":0.213,"netExtCf":0,"irxPct":0.05,"cashCumPct":0.0638},{"date":"2021-05-30","portfolioValue":572247,"spCfValue":628543,"portfolioCumPct":4.5798,"spCumPct":4.9374,"cashPct":0.2017,"netExtCf":0,"irxPct":0.05,"cashCumPct":0.0638},{"date":"2021-06-30","portfolioValue":584288,"spCfValue":644656,"portfolioCumPct":4.6711,"spCumPct":5.0635,"cashPct":0.192,"netExtCf":0,"irxPct":0.05,"cashCumPct":0.0638},{"date":"2021-07-30","portfolioValue":596525,"spCfValue":661113,"portfolioCumPct":4.7639,"spCumPct":5.1924,"cashPct":0.1848,"netExtCf":0,"irxPct":0.05,"cashCumPct":0.0639},{"date":"2021-08-30","portfolioValue":608962,"spCfValue":677919,"portfolioCumPct":4.8582,"spCumPct":5.324,"cashPct":0.1808,"netExtCf":0,"irxPct":0.05,"cashCumPct":0.0639},{"date":"2021-09-30","portfolioValue":621603,"spCfValue":695081,"portfolioCumPct":4.9541,"spCumPct":5.4583,"cashPct":0.1802,"netExtCf":0,"irxPct":0.05,"cashCumPct":0.064},{"date":"2021-10-30","portfolioValue":634450,"spCfValue":712608,"portfolioCumPct":5.0515,"spCumPct":5.5956,"cashPct":0.1832,"netExtCf":0,"irxPct":0.05,"cashCumPct":0.064},{"date":"2021-11-30","portfolioValue":647508,"spCfValue":730509,"portfolioCumPct":5.1505,"spCumPct":5.7357,"cashPct":0.1895,"netExtCf":0,"irxPct":0.05,"cashCumPct":0.0641},{"date":"2021-12-30","portfolioValue":660780,"spCfValue":748789,"portfolioCumPct":5.2511,"spCumPct":5.8788,"cashPct":0.1985,"netExtCf":0,"irxPct":0.05,"cashCumPct":0.0641},{"date":"2022-01-30","portfolioValue":656331,"spCfValue":739191,"portfolioCumPct":5.1837,"spCumPct":5.7653,"cashPct":0.221,"netExtCf":0,"irxPct":2.08,"cashCumPct":0.0659},{"date":"2022-02-28","portfolioValue":651931,"spCfValue":729750,"portfolioCumPct":5.117,"spCumPct":5.6537,"cashPct":0.2091,"netExtCf":0,"irxPct":2.08,"cashCumPct":0.0678},{"date":"2022-03-30","portfolioValue":647579,"spCfValue":720466,"portfolioCumPct":5.0511,"spCumPct":5.5439,"cashPct":0.1982,"netExtCf":0,"irxPct":2.08,"cashCumPct":0.0696},{"date":"2022-04-30","portfolioValue":643273,"spCfValue":711335,"portfolioCumPct":4.9858,"spCumPct":5.4359,"cashPct":0.1893,"netExtCf":0,"irxPct":2.08,"cashCumPct":0.0714},{"date":"2022-05-30","portfolioValue":639013,"spCfValue":702355,"portfolioCumPct":4.9213,"spCumPct":5.3297,"cashPct":0.1831,"netExtCf":0,"irxPct":2.08,"cashCumPct":0.0733},{"date":"2022-06-30","portfolioValue":634800,"spCfValue":693523,"portfolioCumPct":4.8574,"spCumPct":5.2253,"cashPct":0.1802,"netExtCf":0,"irxPct":2.08,"cashCumPct":0.0751},{"date":"2022-07-30","portfolioValue":630632,"spCfValue":684836,"portfolioCumPct":4.7942,"spCumPct":5.1225,"cashPct":0.1808,"netExtCf":0,"irxPct":2.08,"cashCumPct":0.077},{"date":"2022-08-30","portfolioValue":626509,"spCfValue":676293,"portfolioCumPct":4.7318,"spCumPct":5.0215,"cashPct":0.185,"netExtCf":0,"irxPct":2.08,"cashCumPct":0.0788},{"date":"2022-09-30","portfolioValue":622430,"spCfValue":667891,"portfolioCumPct":4.67,"spCumPct":4.9221,"cashPct":0.1923,"netExtCf":0,"irxPct":2.08,"cashCumPct":0.0807},{"date":"2022-10-30","portfolioValue":618395,"spCfValue":659628,"portfolioCumPct":4.6088,"spCumPct":4.8244,"cashPct":0.202,"netExtCf":0,"irxPct":2.08,"cashCumPct":0.0825},{"date":"2022-11-30","portfolioValue":614405,"spCfValue":651501,"portfolioCumPct":4.5483,"spCumPct":4.7283,"cashPct":0.2134,"netExtCf":0,"irxPct":2.08,"cashCumPct":0.0844},{"date":"2022-12-30","portfolioValue":610456,"spCfValue":643508,"portfolioCumPct":4.4885,"spCumPct":4.6338,"cashPct":0.2253,"netExtCf":0,"irxPct":2.08,"cashCumPct":0.0862},{"date":"2023-01-30","portfolioValue":623672,"spCfValue":658909,"portfolioCumPct":4.5832,"spCumPct":4.7445,"cashPct":0.195,"netExtCf":0,"irxPct":5.12,"cashCumPct":0.0908},{"date":"2023-02-28","portfolioValue":637116,"spCfValue":674614,"portfolioCumPct":4.6796,"spCumPct":4.8573,"cashPct":0.1869,"netExtCf":0,"irxPct":5.12,"cashCumPct":0.0953},{"date":"2023-03-30","portfolioValue":650792,"spCfValue":690626,"portfolioCumPct":4.7777,"spCumPct":4.9724,"cashPct":0.1817,"netExtCf":0,"irxPct":5.12,"cashCumPct":0.0999},{"date":"2023-04-30","portfolioValue":664704,"spCfValue":706954,"portfolioCumPct":4.8774,"spCumPct":5.0898,"cashPct":0.18,"netExtCf":0,"irxPct":5.12,"cashCumPct":0.1045},{"date":"2023-05-30","portfolioValue":678856,"spCfValue":723602,"portfolioCumPct":4.9789,"spCumPct":5.2094,"cashPct":0.1818,"netExtCf":0,"irxPct":5.12,"cashCumPct":0.1091},{"date":"2023-06-30","portfolioValue":693253,"spCfValue":740577,"portfolioCumPct":5.0821,"spCumPct":5.3314,"cashPct":0.1871,"netExtCf":0,"irxPct":5.12,"cashCumPct":0.1137},{"date":"2023-07-30","portfolioValue":707898,"spCfValue":757885,"portfolioCumPct":5.1871,"spCumPct":5.4558,"cashPct":0.1953,"netExtCf":0,"irxPct":5.12,"cashCumPct":0.1184},{"date":"2023-08-30","portfolioValue":722796,"spCfValue":775534,"portfolioCumPct":5.2939,"spCumPct":5.5827,"cashPct":0.2057,"netExtCf":0,"irxPct":5.12,"cashCumPct":0.123},{"date":"2023-09-30","portfolioValue":737951,"spCfValue":793530,"portfolioCumPct":5.4025,"spCumPct":5.712,"cashPct":0.2173,"netExtCf":0,"irxPct":5.12,"cashCumPct":0.1277},{"date":"2023-10-30","portfolioValue":753367,"spCfValue":811879,"portfolioCumPct":5.5131,"spCumPct":5.8439,"cashPct":0.2293,"netExtCf":0,"irxPct":5.12,"cashCumPct":0.1324},{"date":"2023-11-30","portfolioValue":769050,"spCfValue":830589,"portfolioCumPct":5.6255,"spCumPct":5.9783,"cashPct":0.2403,"netExtCf":0,"irxPct":5.12,"cashCumPct":0.1371},{"date":"2023-12-30","portfolioValue":785004,"spCfValue":849666,"portfolioCumPct":5.7399,"spCumPct":6.1155,"cashPct":0.2496,"netExtCf":0,"irxPct":5.12,"cashCumPct":0.1419},{"date":"2024-01-30","portfolioValue":799478,"spCfValue":868372,"portfolioCumPct":5.8411,"spCumPct":6.249,"cashPct":0.1808,"netExtCf":0,"irxPct":5.02,"cashCumPct":0.1465},{"date":"2024-02-28","portfolioValue":814169,"spCfValue":887428,"portfolioCumPct":5.9439,"spCumPct":6.3851,"cashPct":0.1802,"netExtCf":0,"irxPct":5.02,"cashCumPct":0.1512},{"date":"2024-03-30","portfolioValue":829081,"spCfValue":906842,"portfolioCumPct":6.0483,"spCumPct":6.5237,"cashPct":0.1832,"netExtCf":0,"irxPct":5.02,"cashCumPct":0.1559},{"date":"2024-04-30","portfolioValue":844217,"spCfValue":926621,"portfolioCumPct":6.1542,"spCumPct":6.6649,"cashPct":0.1895,"netExtCf":0,"irxPct":5.02,"cashCumPct":0.1607},{"date":"2024-05-30","portfolioValue":859581,"spCfValue":946771,"portfolioCumPct":6.2617,"spCumPct":6.8088,"cashPct":0.1985,"netExtCf":0,"irxPct":5.02,"cashCumPct":0.1654},{"date":"2024-06-30","portfolioValue":875175,"spCfValue":967299,"portfolioCumPct":6.3708,"spCumPct":6.9553,"cashPct":0.2095,"netExtCf":0,"irxPct":5.02,"cashCumPct":0.1702},{"date":"2024-07-30","portfolioValue":891004,"spCfValue":988212,"portfolioCumPct":6.4816,"spCumPct":7.1046,"cashPct":0.2213,"netExtCf":0,"irxPct":5.02,"cashCumPct":0.175},{"date":"2024-08-30","portfolioValue":907070,"spCfValue":1009518,"portfolioCumPct":6.594,"spCumPct":7.2567,"cashPct":0.2331,"netExtCf":0,"irxPct":5.02,"cashCumPct":0.1798},{"date":"2024-09-30","portfolioValue":923379,"spCfValue":1031224,"portfolioCumPct":6.7081,"spCumPct":7.4117,"cashPct":0.2437,"netExtCf":0,"irxPct":5.02,"cashCumPct":0.1846},{"date":"2024-10-30","portfolioValue":939932,"spCfValue":1053337,"portfolioCumPct":6.824,"spCumPct":7.5696,"cashPct":0.2522,"netExtCf":0,"irxPct":5.02,"cashCumPct":0.1894},{"date":"2024-11-30","portfolioValue":956734,"spCfValue":1075865,"portfolioCumPct":6.9415,"spCumPct":7.7304,"cashPct":0.2577,"netExtCf":0,"irxPct":5.02,"cashCumPct":0.1943},{"date":"2024-12-30","portfolioValue":973788,"spCfValue":1098816,"portfolioCumPct":7.0609,"spCumPct":7.8943,"cashPct":0.26,"netExtCf":0,"irxPct":5.02,"cashCumPct":0.1992},{"date":"2025-01-30","portfolioValue":992194,"spCfValue":1116756,"portfolioCumPct":7.1911,"spCumPct":8.0172,"cashPct":0.185,"netExtCf":0,"irxPct":4.25,"cashCumPct":0.2034},{"date":"2025-02-28","portfolioValue":1010897,"spCfValue":1134944,"portfolioCumPct":7.3234,"spCumPct":8.1418,"cashPct":0.1923,"netExtCf":0,"irxPct":4.25,"cashCumPct":0.2075},{"date":"2025-03-30","portfolioValue":1029902,"spCfValue":1153383,"portfolioCumPct":7.4578,"spCumPct":8.2681,"cashPct":0.202,"netExtCf":0,"irxPct":4.25,"cashCumPct":0.2117},{"date":"2025-04-30","portfolioValue":1049214,"spCfValue":1172077,"portfolioCumPct":7.5944,"spCumPct":8.3962,"cashPct":0.2134,"netExtCf":0,"irxPct":4.25,"cashCumPct":0.2159},{"date":"2025-05-30","portfolioValue":1068839,"spCfValue":1191029,"portfolioCumPct":7.7332,"spCumPct":8.526,"cashPct":0.2253,"netExtCf":0,"irxPct":4.25,"cashCumPct":0.2202},{"date":"2025-06-30","portfolioValue":1088780,"spCfValue":1210244,"portfolioCumPct":7.8743,"spCumPct":8.6576,"cashPct":0.2368,"netExtCf":0,"irxPct":4.25,"cashCumPct":0.2244},{"date":"2025-07-30","portfolioValue":1109043,"spCfValue":1229723,"portfolioCumPct":8.0176,"spCumPct":8.791,"cashPct":0.2468,"netExtCf":0,"irxPct":4.25,"cashCumPct":0.2287},{"date":"2025-08-30","portfolioValue":1129634,"spCfValue":1249472,"portfolioCumPct":8.1633,"spCumPct":8.9263,"cashPct":0.2544,"netExtCf":0,"irxPct":4.25,"cashCumPct":0.2329},{"date":"2025-09-30","portfolioValue":1150557,"spCfValue":1269493,"portfolioCumPct":8.3113,"spCumPct":9.0635,"cashPct":0.2589,"netExtCf":0,"irxPct":4.25,"cashCumPct":0.2372},{"date":"2025-10-30","portfolioValue":1171817,"spCfValue":1289792,"portfolioCumPct":8.4617,"spCumPct":9.2025,"cashPct":0.2599,"netExtCf":0,"irxPct":4.25,"cashCumPct":0.2415},{"date":"2025-11-30","portfolioValue":1193422,"spCfValue":1310370,"portfolioCumPct":8.6145,"spCumPct":9.3435,"cashPct":0.2574,"netExtCf":0,"irxPct":4.25,"cashCumPct":0.2458},{"date":"2025-12-30","portfolioValue":1215375,"spCfValue":1331233,"portfolioCumPct":8.7698,"spCumPct":9.4864,"cashPct":0.2515,"netExtCf":0,"irxPct":4.25,"cashCumPct":0.2502},{"date":"2026-01-30","portfolioValue":1229950,"spCfValue":1344403,"portfolioCumPct":8.8654,"spCumPct":9.5684,"cashPct":0.2057,"netExtCf":0,"irxPct":3.85,"cashCumPct":0.2541},{"date":"2026-02-28","portfolioValue":1244667,"spCfValue":1357676,"portfolioCumPct":8.962,"spCumPct":9.6511,"cashPct":0.2173,"netExtCf":0,"irxPct":3.85,"cashCumPct":0.258},{"date":"2026-03-30","portfolioValue":1259528,"spCfValue":1371052,"portfolioCumPct":9.0595,"spCumPct":9.7344,"cashPct":0.2293,"netExtCf":0,"irxPct":3.85,"cashCumPct":0.262},{"date":"2026-04-30","portfolioValue":1274535,"spCfValue":1384534,"portfolioCumPct":9.158,"spCumPct":9.8183,"cashPct":0.2403,"netExtCf":0,"irxPct":3.85,"cashCumPct":0.266},{"date":"2026-05-30","portfolioValue":1289689,"spCfValue":1398120,"portfolioCumPct":9.2574,"spCumPct":9.9029,"cashPct":0.2496,"netExtCf":0,"irxPct":3.85,"cashCumPct":0.27},{"date":"2026-06-30","portfolioValue":1304991,"spCfValue":1411813,"portfolioCumPct":9.3578,"spCumPct":9.9882,"cashPct":0.2562,"netExtCf":0,"irxPct":3.85,"cashCumPct":0.274},{"date":"2026-07-30","portfolioValue":1320442,"spCfValue":1425613,"portfolioCumPct":9.4592,"spCumPct":10.0742,"cashPct":0.2596,"netExtCf":0,"irxPct":3.85,"cashCumPct":0.278},{"date":"2026-08-30","portfolioValue":1336046,"spCfValue":1439521,"portfolioCumPct":9.5616,"spCumPct":10.1608,"cashPct":0.2595,"netExtCf":0,"irxPct":3.85,"cashCumPct":0.282},{"date":"2026-09-30","portfolioValue":1351801,"spCfValue":1453538,"portfolioCumPct":9.665,"spCumPct":10.2481,"cashPct":0.2558,"netExtCf":0,"irxPct":3.85,"cashCumPct":0.2861},{"date":"2026-10-30","portfolioValue":1367711,"spCfValue":1467664,"portfolioCumPct":9.7694,"spCumPct":10.336,"cashPct":0.2489,"netExtCf":0,"irxPct":3.85,"cashCumPct":0.2901},{"date":"2026-11-30","portfolioValue":1383777,"spCfValue":1481901,"portfolioCumPct":9.8748,"spCumPct":10.4247,"cashPct":0.2395,"netExtCf":0,"irxPct":3.85,"cashCumPct":0.2942},{"date":"2026-12-30","portfolioValue":1400000,"spCfValue":1496249,"portfolioCumPct":9.9812,"spCumPct":10.5141,"cashPct":0.2283,"netExtCf":0,"irxPct":3.85,"cashCumPct":0.2983}]},"syncStatus":[{"accountKey":"ibkr_taxable_a","institution":"Interactive Brokers","accountLabel":"Partner A Taxable IBKR","owner":"Partner A","taxBucket":"Taxable","source":"snaptrade","status":"OK","lastSync":"2026-12-25","totalValue":344500,"cashValue":20000,"notes":"Synced via SnapTrade","isStale":false,"accountGroup":"Taxable"},{"accountKey":"ibkr_roth_a","institution":"Interactive Brokers","accountLabel":"Partner A Roth IBKR","owner":"Partner A","taxBucket":"Roth","source":"snaptrade","status":"OK","lastSync":"2026-12-25","totalValue":60900,"cashValue":0,"notes":"Synced via SnapTrade","isStale":false,"accountGroup":"Roth+HSA"},{"accountKey":"ibkr_taxable_b","institution":"Interactive Brokers","accountLabel":"Partner B Taxable IBKR","owner":"Partner B","taxBucket":"Taxable","source":"snaptrade","status":"OK","lastSync":"2026-12-25","totalValue":96800,"cashValue":0,"notes":"Synced via SnapTrade","isStale":false,"accountGroup":"Taxable"},{"accountKey":"schwab_pcra_a","institution":"Charles Schwab","accountLabel":"Partner A Schwab SDBA 401k","owner":"Partner A","taxBucket":"SDBA","source":"snaptrade","status":"OK","lastSync":"2026-12-25","totalValue":377000,"cashValue":228200,"notes":"401k SDBA; transfers with Vanguard 401k auto-ignored","isStale":false,"accountGroup":"401k"},{"accountKey":"vanguard_401k_a","institution":"Vanguard","accountLabel":"Partner A Vanguard 401k","owner":"Partner A","taxBucket":"401k_PreTax","source":"snaptrade","status":"OK","lastSync":"2026-12-25","totalValue":73500,"cashValue":73500,"notes":"Core 401k funds; Schwab PCRA mirror stripped","isStale":false,"accountGroup":"401k"},{"accountKey":"schwab_roth_b","institution":"Charles Schwab","accountLabel":"Partner B Schwab Roth IRA","owner":"Partner B","taxBucket":"Roth","source":"snaptrade","status":"OK","lastSync":"2026-12-25","totalValue":135000,"cashValue":45000,"notes":"Synced via SnapTrade","isStale":false,"accountGroup":"Roth+HSA"},{"accountKey":"chase_checking","institution":"Chase","accountLabel":"Chase Checking","owner":"Joint","taxBucket":"Banking","source":"snaptrade","status":"OK","lastSync":"2026-12-25","totalValue":32500,"cashValue":32500,"notes":"Net Worth only (excluded from Investment Cash %)","isStale":false,"accountGroup":"Banking"},{"accountKey":"voya_401k_b","institution":"Voya","accountLabel":"Partner B Voya 401k","owner":"Partner B","taxBucket":"401k_PreTax","source":"manual","status":"MANUAL","lastSync":"2026-12-23","totalValue":78000,"cashValue":0,"notes":"Quarterly share update + live daily NAV","isStale":false,"accountGroup":"401k"},{"accountKey":"adp_401k_b","institution":"ADP","accountLabel":"Partner B ADP 401k","owner":"Partner B","taxBucket":"401k_PreTax","source":"manual","status":"MANUAL","lastSync":"2026-12-23","totalValue":55200,"cashValue":0,"notes":"Quarterly share update + live daily NAV","isStale":false,"accountGroup":"401k"},{"accountKey":"rsu_plan_a","institution":"Equity Plan","accountLabel":"Partner A Equity Plan (RSUs)","owner":"Partner A","taxBucket":"Taxable","source":"manual","status":"MANUAL","lastSync":"2026-12-25","totalValue":119700,"cashValue":0,"notes":"Vested shares + live daily quote","isStale":false,"accountGroup":"Taxable"},{"accountKey":"hsa_a","institution":"HealthEquity","accountLabel":"HealthEquity HSA","owner":"Partner A","taxBucket":"HSA","source":"manual","status":"MANUAL","lastSync":"2026-12-25","totalValue":59400,"cashValue":0,"notes":"HSA shares + live daily NAV","isStale":false,"accountGroup":"Roth+HSA"},{"accountKey":"home_est","institution":"Real Estate","accountLabel":"Primary Home (Est.)","owner":"Joint","taxBucket":"Real_Estate","source":"manual","status":"MANUAL","lastSync":"2026-12-25","totalValue":920000,"cashValue":0,"notes":"Net Worth only (illustrative estimate)","isStale":false,"accountGroup":"Real Estate & Mortgage"},{"accountKey":"mortgage","institution":"Mortgage Lender","accountLabel":"Primary Mortgage","owner":"Joint","taxBucket":"Debt","source":"manual","status":"MANUAL","lastSync":"2026-12-01","totalValue":-412500,"cashValue":0,"notes":"Fixed-rate auto-amortizing monthly schedule","isStale":false,"accountGroup":"Real Estate & Mortgage"}]};
 
       document.addEventListener('DOMContentLoaded', function () {
         bindEvents();
